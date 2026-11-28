@@ -201,7 +201,7 @@ All of these also run automatically on every push (GitHub Actions, badge at the 
 | `docker compose run --rm judge python3 tools/test_concurrency.py` | worker pool, bounded queue, back-pressure, no lost or doubled submissions, no zombies, judging with more than 1024 descriptors open |
 | `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 102 checks with exams off, 105 with `JUDGE_EXAMS=1` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
 | `docker compose exec judge python3 tools/stress.py --plain` | 20 mixed submissions at once, each with its expected verdict |
-| `docker compose exec judge python3 tools/test_streams.py` | the cap on open live streams: one address over its share gets 429, judging keeps working, every slot comes back |
+| `docker compose exec judge python3 tools/test_streams.py` | the cap on open live streams: one address over its share gets 429, judging keeps working, every slot comes back (within the 15 s heartbeat) |
 
 `TESTING.md` is the manual checklist (100 numbered items) for everything in the user interface.
 `docs/PRESENTATION.md` (Arabic) explains the whole project for a presentation: the OS concepts, every page, a demo script and likely questions.
