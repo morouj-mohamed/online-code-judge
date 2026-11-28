@@ -44,9 +44,14 @@ def get_json(base, path):
 
 
 def open_stream(host, port):
-    """Open one raw SSE request and return (socket, HTTP status)."""
+    """
+    Open one raw SSE request. Returns (socket, HTTP status, text read so far).
+    A refused stream is a short, complete response: it is read to the end
+    (the request asks the server to close), so its JSON body is all there.
+    """
     s = socket.create_connection((host, port), timeout=10)
-    s.sendall(f"GET /api/stream HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: text/event-stream\r\n\r\n".encode())
+    s.sendall(f"GET /api/stream HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: text/event-stream\r\n"
+              f"Connection: close\r\n\r\n".encode())
     head = b""
     while b"\r\n" not in head:
         chunk = s.recv(256)
@@ -54,7 +59,13 @@ def open_stream(host, port):
             break
         head += chunk
     status = int(head.split(b" ", 2)[1]) if head.startswith(b"HTTP/") else 0
-    return s, status
+    if status != 200:
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            head += chunk
+    return s, status, head.decode(errors="replace")
 
 
 def wait_open(base, want, timeout=15):
@@ -89,7 +100,7 @@ def main():
     t0 = time.monotonic()
     try:
         for _ in range(per_ip - base_open):
-            s, status = open_stream(host, port)
+            s, status, _ = open_stream(host, port)
             held.append(s)
             statuses.append(status)
         check(f"all {len(held)} accepted (200)", all(st == 200 for st in statuses),
@@ -97,8 +108,7 @@ def main():
         check("the server counts them", wait_open(args.base, per_ip) == per_ip)
 
         print("[2] one more from the same address")
-        extra, status = open_stream(host, port)
-        body = extra.recv(4096).decode(errors="replace")
+        extra, status, body = open_stream(host, port)
         extra.close()
         check("refused with 429 too_many_streams", status == 429 and "too_many_streams" in body,
               f"status {status}")
@@ -119,9 +129,15 @@ def main():
         for s in held:
             s.close()
 
-    print("[4] closing them gives every slot back")
-    check("open streams back to where they were", wait_open(args.base, base_open) == base_open)
-    s, status = open_stream(host, port)
+    # The server notices a closed page the next time it writes to it: at the
+    # latest the heartbeat, every SSE_HEARTBEAT_S seconds. So wait a bit longer.
+    import config
+    print(f"[4] closing them gives every slot back (within the {config.SSE_HEARTBEAT_S:g} s heartbeat)")
+    t2 = time.monotonic()
+    now_open = wait_open(args.base, base_open, timeout=config.SSE_HEARTBEAT_S + 10)
+    check("open streams back to where they were", now_open == base_open,
+          f"{now_open} open after {time.monotonic() - t2:.1f} s")
+    s, status, _ = open_stream(host, port)
     s.close()
     check("a new stream is accepted again", status == 200, f"status {status}")
 
