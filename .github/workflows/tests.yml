@@ -39,6 +39,9 @@ jobs:
       - name: Stress test (20 mixed submissions at once)
         run: docker compose exec -T judge python3 tools/stress.py --plain
 
+      - name: Open live streams are capped, and judging keeps working meanwhile
+        run: docker compose exec -T judge python3 tools/test_streams.py
+
       - name: Backup and restore tool
         run: |
           docker compose exec -T judge python3 tools/backup.py backup

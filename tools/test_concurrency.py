@@ -51,7 +51,7 @@ def run_threads(threads, timeout=60):
 # 1. BoundedQueue behaviour
 # ============================================================================
 def test_queue_basics():
-    print("[1/8] BoundedQueue: basic behaviour")
+    print("[1/9] BoundedQueue: basic behaviour")
     q = jqueue.BoundedQueue(3)
     for i in range(3):
         q.put(i)
@@ -125,7 +125,7 @@ def _raises(exc, fn, *args):
 # 2. 100 producers, several consumers: nothing lost, nothing duplicated
 # ============================================================================
 def test_queue_many_producers(producers=100, per_producer=50, capacity=8, consumers=4):
-    print(f"[2/8] BoundedQueue: {producers} producers x {per_producer} items, capacity {capacity}, "
+    print(f"[2/9] BoundedQueue: {producers} producers x {per_producer} items, capacity {capacity}, "
           f"{consumers} consumers")
     q = jqueue.BoundedQueue(capacity)
     start = threading.Barrier(producers)
@@ -210,7 +210,7 @@ def test_queue_many_producers(producers=100, per_producer=50, capacity=8, consum
 # 3. Event broker
 # ============================================================================
 def test_broker():
-    print("[3/8] EventBroker: ordering, slow subscribers, replay")
+    print("[3/9] EventBroker: ordering, slow subscribers, replay")
     broker = events.EventBroker(history=100000)
     fast = broker.subscribe(maxlen=100000)
     slow = broker.subscribe(maxlen=10)           # a "browser tab" that never reads
@@ -247,7 +247,7 @@ def test_broker():
 # 4. Database compare-and-swap
 # ============================================================================
 def test_db_claim(tmp):
-    print("[4/8] SQLite: claim() has exactly one winner")
+    print("[4/9] SQLite: claim() has exactly one winner")
     db = dbmod.Database(os.path.join(tmp, "claim.sqlite3"))
     sid = db.create_submission("sum-two", "cpp", "x")
     wins = []
@@ -301,7 +301,7 @@ class FakeJudge:
 
 def test_pipeline(tmp, producers=100, per_producer=5, workers=3, capacity=20):
     total = producers * per_producer
-    print(f"[5/8] Pipeline: {producers} producers x {per_producer} submissions = {total}, "
+    print(f"[5/9] Pipeline: {producers} producers x {per_producer} submissions = {total}, "
           f"{workers} workers, queue capacity {capacity}")
     db = dbmod.Database(os.path.join(tmp, "pipeline.sqlite3"))
     broker = events.EventBroker()
@@ -387,7 +387,7 @@ def test_pipeline(tmp, producers=100, per_producer=5, workers=3, capacity=20):
 # 6. The same id queued twice
 # ============================================================================
 def test_duplicates(tmp):
-    print("[6/8] Idempotence: the same submission id queued 10 times")
+    print("[6/9] Idempotence: the same submission id queued 10 times")
     db = dbmod.Database(os.path.join(tmp, "dup.sqlite3"))
     judge = FakeJudge()
     pool = worker.WorkerPool(db, events.EventBroker(), n_workers=3, judge_fn=judge)
@@ -414,7 +414,7 @@ class SlowJudge(FakeJudge):
 
 
 def test_shutdown(tmp):
-    print("[7/8] Graceful shutdown")
+    print("[7/9] Graceful shutdown")
     db = dbmod.Database(os.path.join(tmp, "shutdown.sqlite3"))
     pool = worker.WorkerPool(db, events.EventBroker(), n_workers=3, judge_fn=SlowJudge())
     pool.start()
@@ -453,7 +453,7 @@ def test_shutdown(tmp):
 # 8. Worker snapshot
 # ============================================================================
 def test_snapshot(tmp):
-    print("[8/8] Worker snapshot")
+    print("[8/9] Worker snapshot")
     db = dbmod.Database(os.path.join(tmp, "snap.sqlite3"))
     gate = threading.Event()
 
@@ -485,6 +485,43 @@ def test_snapshot(tmp):
     db.close()
 
 
+def test_many_descriptors():
+    """
+    A busy web server holds one descriptor per open browser stream, so the
+    judge's own pipes get numbers above 1023. select() cannot watch those
+    ("filedescriptor out of range"): with about a thousand students online,
+    every submission failed. The sandbox uses poll(); prove it with 1100 files.
+    """
+    print("[9/9] Judging while the process holds more than 1024 descriptors")
+    import resource
+    from judge import sandbox
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    need = 1200
+    if soft != resource.RLIM_INFINITY and soft < need:
+        if hard != resource.RLIM_INFINITY and hard < need:
+            check("descriptor limit allows the test", False, f"hard limit {hard} < {need}")
+            return
+        resource.setrlimit(resource.RLIMIT_NOFILE, (need, hard))
+    held = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+    try:
+        problem = sandbox.load_problem("sum-two")
+        results_by_lang = {}
+        for language, name in (("python", "correct.py"), ("cpp", "correct.cpp")):
+            with open(os.path.join(config.BASE_DIR, "tests", name), encoding="utf-8") as f:
+                try:
+                    verdict = sandbox.judge_submission(problem, language, f.read())["verdict"]
+                except Exception as exc:   # noqa: BLE001 - report it as a failed check
+                    verdict = f"{type(exc).__name__}: {exc}"
+            results_by_lang[language] = verdict
+        check("Python and C++ are still Accepted with descriptors above 1023 in use",
+              all(v == config.ACCEPTED for v in results_by_lang.values()),
+              f"highest held fd {max(held)}; {results_by_lang}")
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="concurrency-test-")
     t0 = time.time()
@@ -496,6 +533,7 @@ def main():
     test_duplicates(tmp)
     test_shutdown(tmp)
     test_snapshot(tmp)
+    test_many_descriptors()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} checks passed in {time.time() - t0:.1f} s")
     return 0 if passed == len(results) else 1

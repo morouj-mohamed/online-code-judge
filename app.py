@@ -53,6 +53,7 @@ import importlib
 import json
 import os
 import re
+import resource
 import secrets
 import shutil
 import signal
@@ -198,6 +199,49 @@ def safe_details(details):
 
 
 # ============================================================================
+# Open live streams: a counting limit, in total and per client address
+# ============================================================================
+class StreamSlots:
+    """
+    Counts the Server-Sent-Event streams that are open right now. acquire()
+    returns a release function (safe to call more than once), or the reason
+    the stream is refused: "server_busy" (the total cap) or "too_many_streams"
+    (this address's cap).
+    """
+
+    def __init__(self, total, per_ip):
+        self.total, self.per_ip = total, per_ip
+        self._open = 0
+        self._by_ip = collections.Counter()
+        self._lock = threading.Lock()
+
+    def acquire(self, ip):
+        with self._lock:
+            if self._open >= self.total:
+                return None, "server_busy"
+            if self._by_ip[ip] >= self.per_ip:
+                return None, "too_many_streams"
+            self._open += 1
+            self._by_ip[ip] += 1
+        released = []
+
+        def release():
+            with self._lock:
+                if released:
+                    return
+                released.append(True)
+                self._open -= 1
+                self._by_ip[ip] -= 1
+                if self._by_ip[ip] <= 0:
+                    del self._by_ip[ip]
+        return release, None
+
+    def snapshot(self):
+        with self._lock:
+            return {"open": self._open, "max": self.total, "max_per_ip": self.per_ip}
+
+
+# ============================================================================
 # Rate limiting: a sliding window of request times per key
 # ============================================================================
 class RateLimiter:
@@ -336,6 +380,7 @@ class JudgeService:
         self.broker = evmod.EventBroker()
         self.pool = wmod.WorkerPool(self.db, self.broker, n_workers=workers, capacity=capacity)
         self.limiter = RateLimiter()
+        self.streams = StreamSlots(config.SSE_MAX_STREAMS, config.SSE_MAX_STREAMS_PER_IP)
         # "Run sample" uids: one slot per concurrent runner, after the workers'
         # slots. Our own BoundedQueue doubles as a pool of free slots: get() takes
         # one (waiting if all are busy), put() gives it back.
@@ -569,6 +614,7 @@ class JudgeService:
             "queue": snap["queue"],
             "workers": workers,
             "stats": snap["stats"],
+            "streams": self.streams.snapshot(),
             "outstanding": snap["outstanding"],
             "sample_runners": {"total": config.SAMPLE_RUNNERS, "busy": busy},
             "last_limits": last,
@@ -1132,10 +1178,24 @@ def create_app(service=None):
         types = request.args.get("types")
         wanted = set(t.strip() for t in types.split(",") if t.strip()) if types else None
 
+        # Take a slot before anything else; it is given back when the stream
+        # ends or the browser goes away (generator closed, or response closed).
+        release, refused = service.streams.acquire(request.remote_addr)
+        if refused == "server_busy":
+            raise ApiError(503, "server_busy", "too many live streams are open; the page retries by itself",
+                           headers={"Retry-After": "10"}, retry_after=10)
+        if refused:
+            raise ApiError(429, "too_many_streams", "too many live streams from this address",
+                           headers={"Retry-After": "10"}, retry_after=10)
+
         # Subscribe BEFORE reading the current state, so nothing that happens
         # in between can be missed.
-        sub = service.broker.subscribe(submission_id=submission_id, since_seq=since)
-        state = service.db.get_submission(submission_id) if submission_id is not None else None
+        try:
+            sub = service.broker.subscribe(submission_id=submission_id, since_seq=since)
+            state = service.db.get_submission(submission_id) if submission_id is not None else None
+        except BaseException:
+            release()
+            raise
 
         def generate():
             try:
@@ -1199,9 +1259,13 @@ def create_app(service=None):
                 # Runs when the stream ends AND when the browser disconnects
                 # (the next write fails and Python closes the generator).
                 sub.close()
+                release()
 
-        return Response(stream_with_context(generate()), mimetype="text/event-stream",
-                        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        response = Response(stream_with_context(generate()), mimetype="text/event-stream",
+                            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        # Also when the generator never started (the client left at once).
+        response.call_on_close(lambda: (sub.close(), release()))
+        return response
 
     @app.get("/inspector")
     def page_inspector():
@@ -2081,9 +2145,25 @@ def _exit_on_sigterm(signum, frame):
     raise SystemExit(0)
 
 
+def _raise_open_file_limit():
+    """
+    Every open browser stream holds a descriptor. Many systems start programs
+    with a soft limit of 1024 although the hard limit is far higher; raise the
+    soft limit as far as allowed (capped), so SSE_MAX_STREAMS is reachable.
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
+    if soft != resource.RLIM_INFINITY and soft < want:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+        except (ValueError, OSError):
+            pass
+
+
 def main():
     service = JudgeService()
     app = create_app(service)
+    _raise_open_file_limit()
     recovered = service.start()
     iso = sandbox.get_isolation()
     print(f"{config.SITE_NAME} API on http://{config.HOST}:{config.PORT}", flush=True)

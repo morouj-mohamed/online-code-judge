@@ -492,6 +492,21 @@ def _reap_group(pgid, leader):
     return reaped
 
 
+def _wait_readable(fd, timeout_s):
+    """
+    True when `fd` has data (or end of file) within `timeout_s` seconds.
+
+    poll(), not select(): select() only takes descriptor NUMBERS below 1024
+    (FD_SETSIZE). The web server keeps one descriptor per open browser stream,
+    so with about a thousand students online every new pipe got a number above
+    1023 and select() raised "filedescriptor out of range": judging stopped for
+    everyone. poll() has no such limit.
+    """
+    poller = select.poll()
+    poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+    return bool(poller.poll(max(0, int(timeout_s * 1000))))
+
+
 def _capture(argv, timeout=30.0):
     """
     Run a TRUSTED helper program (ldd) and return its stdout.
@@ -520,8 +535,7 @@ def _capture(argv, timeout=30.0):
             if left <= 0:
                 os.kill(pid, signal.SIGKILL)
                 break
-            ready, _, _ = select.select([read_end], [], [], left)
-            if not ready:
+            if not _wait_readable(read_end, left):
                 continue
             chunk = os.read(read_end, 65536)
             if not chunk:
@@ -889,8 +903,7 @@ def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
             left = deadline - time.monotonic()
             if left <= 0:
                 raise SandboxError("child did not reach execve() in time")
-            ready, _, _ = select.select([err_r], [], [], left)
-            if not ready:
+            if not _wait_readable(err_r, left):
                 continue
             chunk = os.read(err_r, 4096)
             if not chunk:
