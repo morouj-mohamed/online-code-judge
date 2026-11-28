@@ -197,6 +197,14 @@ def read(path):
         return f.read()
 
 
+# Words for the leak scan. A decimal number is ONE token: every response is full
+# of timestamps such as 1764347256.237464, and splitting them at the "." turned
+# their fraction into a 6-digit "word" that matched a hidden-test number by
+# pure chance (about 4% of runs). A hidden value that really leaks still matches,
+# whole: an integer as itself, a decimal with its fraction.
+TOKEN_RE = re.compile(r"-?\d+(?:\.\d+)+|[-\w]+")
+
+
 def hidden_tokens():
     """
     Tokens that appear in hidden test files but NOT in anything public
@@ -212,9 +220,9 @@ def hidden_tokens():
         public = " ".join(read(os.path.join(folder, n)) for n in
                           ("statement.md", "sample.in", "sample.out", "meta.json")
                           if os.path.exists(os.path.join(folder, n)))
-        public_tokens = set(re.findall(r"[-\w]+", public))
+        public_tokens = set(TOKEN_RE.findall(public))
         for name in os.listdir(tests):
-            for token in re.findall(r"[-\w]+", read(os.path.join(tests, name))):
+            for token in TOKEN_RE.findall(read(os.path.join(tests, name))):
                 if len(token) >= 6 and token not in public_tokens:
                     tokens.add(token)
     return tokens
@@ -710,13 +718,18 @@ def main():
     # ------------------------------------------------------------ 13. leak scan
     print("[13] Leak scan over every response body")
     tokens = hidden_tokens()
+    bodies = alice.bodies + bob.bodies + carol.bodies + dave.bodies
     seen = set()
-    for body in alice.bodies + bob.bodies + carol.bodies + dave.bodies:
-        seen.update(re.findall(r"[-\w]+", body))
+    for body in bodies:
+        seen.update(TOKEN_RE.findall(body))
     leaked = sorted(tokens & seen)
-    check(f"none of the {len(tokens)} hidden-test tokens appeared in "
-          f"{len(alice.bodies) + len(bob.bodies) + len(carol.bodies) + len(dave.bodies)} responses",
-          not leaked, ", ".join(leaked[:5]))
+    where = []
+    for token in leaked[:3]:   # show where each leak was, to tell a real one from a coincidence
+        body = next(b for b in bodies if token in TOKEN_RE.findall(b))
+        at = body.find(token)
+        where.append(f"{token} in ...{body[max(0, at - 40):at + len(token) + 10]!r}...")
+    check(f"none of the {len(tokens)} hidden-test tokens appeared in {len(bodies)} responses",
+          not leaked, "; ".join(where))
 
     passed = sum(RESULTS)
     print(f"\n{passed}/{len(RESULTS)} checks passed in {time.monotonic() - started:.1f} s")
