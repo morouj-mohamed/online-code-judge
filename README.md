@@ -4,7 +4,7 @@
 
 **An online code judge built for an Operating Systems course.** Students submit C, C++ or Python; the
 server compiles and runs every submission inside an isolated sandbox using the real system calls —
-`fork()`, `setsid()`, `setrlimit()`, `chroot()`, `setresuid()`, `execve()`, `wait4()`, `killpg()` — and
+`fork()`, `setsid()`, `setrlimit()`, `chroot()`, `setresuid()`, seccomp, `execve()`, `wait4()`, `killpg()` — and
 streams the verdict live. An **OS Inspector** page shows the operating-system work as it happens: worker
 threads, a bounded queue guarded by semaphores, and the life of every process, with the exact signal that
 ended it.
@@ -62,7 +62,7 @@ ended it.
 
 **OS Inspector** (`/inspector`) — every number comes from the running judge, nothing is animated for show:
 worker pool, the bounded queue with its two semaphores and mutex, the process lifecycle of any run
-(`fork → setsid → dup2 → setrlimit → chroot → setresuid → setrlimit(RLIMIT_AS) → execve → exit / signal → wait4`),
+(`fork → setsid → dup2 → setrlimit → chroot → setresuid → seccomp → setrlimit(RLIMIT_AS) → execve → exit / signal → wait4`),
 the exact rlimits applied, the isolation level, a filterable event log, a stress test, and an
 "OS concept" drawer that links each panel to the function that implements it.
 
@@ -74,7 +74,7 @@ the exact rlimits applied, the isolation level, a filterable event log, a stress
 | **Process groups & signals** | `setsid()` gives each run its own group; the watchdog sends `killpg(pgid, SIGKILL)` when the wall clock runs out **or when the whole group has used its CPU share** (summed from `/proc/<pid>/stat`: `RLIMIT_CPU` alone is per process, so a 32-process fork bomb used to burn 8.5 s of CPU and starve other students' programs — now 1.7 s); the kernel sends `SIGXCPU` at the CPU limit, `SIGSEGV`, `SIGFPE`, `SIGXFSZ`…; `WIFSIGNALED/WTERMSIG` turn them into verdicts | `_kill_group()`, `_group_cpu_s()`, `classify_run()` |
 | **Orphans** | the judge is a *subreaper* (`PR_SET_CHILD_SUBREAPER`), so grandchildren of a fork bomb come back to it and are reaped | `_become_subreaper()` |
 | **Resource limits** | `setrlimit()`: `RLIMIT_CPU`, `RLIMIT_AS` (applied last), `RLIMIT_FSIZE`, `RLIMIT_NOFILE`, `RLIMIT_NPROC`, `RLIMIT_CORE`; per-language multipliers | `_child_main()`, `config.effective_limits()` |
-| **Isolation** | `chroot()` into a per-run jail, then `setgroups/setresgid/setresuid` to an unprivileged uid (one per worker); probed at start-up and reported honestly | `_probe_isolation()`, `Sandbox._create_dirs()` |
+| **Isolation** | `chroot()` into a per-run jail, then `setgroups/setresgid/setresuid` to an unprivileged uid (one per worker); a **seccomp** BPF filter makes `socket()` fail, so there is no network; probed at start-up and reported honestly | `_probe_isolation()`, `Sandbox._create_dirs()`, `_build_network_filter()` |
 | **Files & descriptors** | `dup2()` connects stdin/stdout/stderr to files; every other inherited descriptor is closed; the Python jail is built with hard links | `_close_inherited_fds()`, `_link_tree()` |
 | **IPC** | a close-on-exec pipe tells the parent each setup step and whether `execve()` succeeded (end-of-file = success); an event broker fans events out to every browser over SSE | `_child_main()` (`say()`), `judge/events.py` |
 | **Threads & synchronization** | a pool of worker threads consumes a **bounded buffer** built from two counting semaphores and a mutex (classic producer–consumer); a database compare-and-swap makes sure exactly one worker claims a submission | `judge/queue.py` → `BoundedQueue`, `judge/worker.py` → `WorkerPool`, `db.claim()` |
@@ -118,7 +118,7 @@ flowchart LR
 2. A worker's `queue.get()` wakes up; it claims the row with `UPDATE … WHERE status = 'Pending'`.
 3. **Compile** (C/C++): `gcc`/`g++ -O2 -static` in its own sandboxed process with limits.
 4. For every test: `fork()` → `setsid()` → `dup2()` the test files onto 0/1/2 → `setrlimit()` →
-   `chroot()` → `setresuid()` → `setrlimit(RLIMIT_AS)` → `execve()`. The parent waits with `wait4()`, while a
+   `chroot()` → `setresuid()` → seccomp filter → `setrlimit(RLIMIT_AS)` → `execve()`. The parent waits with `wait4()`, while a
    watchdog kills the whole group if the wall clock runs out.
 5. The exit status and rusage decide the verdict; the output is compared with the expected one; judging stops
    at the first failing test.
@@ -141,6 +141,10 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
 
 - User code runs as an unprivileged uid inside a `chroot` jail with its own process group, hard rlimits
   and a wall-clock watchdog. A fork bomb hits `RLIMIT_NPROC`, the container's `pids_limit` and `killpg()`.
+- **No network:** a seccomp filter (installed with `PR_SET_NO_NEW_PRIVS`, so it needs no extra capability)
+  makes `socket()` and `io_uring_setup()` fail with `EACCES`, and kills any call made through another ABI.
+  Without it a program could connect out and send the hidden tests away, or fetch a solution during an
+  exam. `tests/network_blocked.c` and `.py` check it on every run of `run_verdict_tests.py`.
 - The Docker container drops **every** Linux capability and adds back only the seven the judge uses
   (`SYS_CHROOT, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER`), with `no-new-privileges`.
 - Hidden tests never leave the server: messages are rewritten (`public_message()`) so neither the expected
@@ -203,6 +207,7 @@ Set these as environment variables (e.g. in `docker-compose.yml`):
 | `JUDGE_PROBLEMS_DIR` | `./problems` | statements, tests and pictures |
 | `JUDGE_ALLOW_SIGNUP` | `1` | `0` = only the teacher creates accounts |
 | `JUDGE_COOKIE_SECURE` | `0` | `1` behind real HTTPS |
+| `JUDGE_TRUSTED_PROXIES` | `0` | `1` behind one reverse proxy (nginx, Caddy): read the client IP from `X-Forwarded-For`, so rate limits are per student, not shared by everyone |
 | `JUDGE_HOST` / `JUDGE_PORT` | `127.0.0.1` / `5000` | where the server listens |
 | `JUDGE_COURSE`, `JUDGE_INSTITUTION`, `JUDGE_TEAM`, `JUDGE_YEAR` | | footer text |
 
@@ -225,7 +230,8 @@ newest 10 backups are kept. To restore, stop the server and run
 - A Linux VPS with Docker (the judge needs `chroot`/`setuid`, which serverless or "platform" hosting
   does not allow).
 - `JUDGE_ALLOW_SIGNUP=0` if the teacher creates the accounts, a strong admin password, real HTTPS in front
-  (e.g. Caddy or nginx with Let's Encrypt) and `JUDGE_COOKIE_SECURE=1`.
+  (e.g. Caddy or nginx with Let's Encrypt), `JUDGE_COOKIE_SECURE=1` and `JUDGE_TRUSTED_PROXIES=1`
+  (without it every student looks like the proxy's IP, and the whole class shares one rate limit).
 - `docker compose ps` shows `healthy` when `/api/health` says the database answers and every worker is alive.
 - A daily `tools/backup.py backup` (cron), with the archives copied off the server.
 

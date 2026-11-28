@@ -10,7 +10,8 @@ NOTHING here is simulated. For every compile and every test we:
     5. setrlimit()      CPU, address space, processes, file size, open files
     6. chroot()         hide the real file system (root only)
     7. setresuid()      stop being root (root only)
-    8. execve()         replace the child with the user's program
+    8. seccomp()        forbid socket(): no network at all
+    9. execve()         replace the child with the user's program
 
 and the parent watches the child with a wall-clock watchdog and collects the
 exit status plus resource usage with wait4().
@@ -28,7 +29,9 @@ import ctypes
 import errno
 import json
 import os
+import platform
 import re
+import struct
 import resource
 import select
 import shutil
@@ -39,6 +42,7 @@ import tempfile
 import threading
 import time
 import warnings
+import dataclasses
 from dataclasses import dataclass
 
 import config
@@ -116,6 +120,7 @@ class Isolation:
     chroot: bool          # will user code run inside a chroot jail?
     drop_privileges: bool  # will user code run as an unprivileged user?
     description: str      # human readable text for the CLI and the UI
+    no_network: bool = False  # does a seccomp filter forbid socket()?
 
 
 _ISOLATION = None
@@ -134,6 +139,17 @@ def get_isolation():
 
 
 def _probe_isolation():
+    """
+    Probe chroot/setuid, then the network filter, and describe both honestly.
+    """
+    iso = _probe_privileges()
+    no_network = _probe_network_filter()
+    net = "no network (seccomp)" if no_network else "NETWORK NOT BLOCKED (seccomp unavailable)"
+    level, rest = iso.description.split(" (", 1)
+    return dataclasses.replace(iso, no_network=no_network, description=f"{level} ({net}; {rest}")
+
+
+def _probe_privileges():
     """
     chroot() and setuid() are privileged system calls. Instead of guessing
     from the user id, we TRY both in a throw-away child process and see which
@@ -199,6 +215,122 @@ def _probe_isolation():
         "basic", False, False,
         "basic (root but chroot/setuid not permitted: rlimits + own process group + watchdog)",
     )
+
+
+# ============================================================================
+# No network: a seccomp filter that makes socket() fail
+# ============================================================================
+# chroot() hides files but not the network: without this, a submission could
+# open a TCP connection and send the hidden tests to another machine, fetch
+# a solution from the internet during an exam, or talk to the judge's own API.
+# A network namespace (unshare(CLONE_NEWNET)) would need CAP_SYS_ADMIN, which
+# the container drops on purpose. seccomp needs no capability at all: after
+# prctl(PR_SET_NO_NEW_PRIVS) any process may install a filter on itself, the
+# filter is inherited by every child and survives execve(), and it can never
+# be removed again.
+#
+# The filter is a tiny classic-BPF program the kernel runs on every system
+# call. It looks at struct seccomp_data { int nr; __u32 arch; ... }:
+#   - wrong architecture (e.g. a 32-bit int 0x80 call) -> kill the process,
+#     because syscall numbers differ between ABIs and could slip through;
+#   - x86-64 x32 ABI numbers (nr >= 0x40000000)        -> EACCES;
+#   - socket(), io_uring_setup()                      -> EACCES;
+#   - everything else                                 -> allowed.
+# Without a socket there is nothing to connect(), bind() or send() on, and
+# io_uring is blocked because it can create sockets without calling socket().
+# socketpair() (an unnamed local pipe, no network) stays allowed.
+PR_SET_NO_NEW_PRIVS = 38
+PR_SET_SECCOMP = 22
+SECCOMP_MODE_FILTER = 2
+_SECCOMP_RET_KILL_PROCESS = 0x80000000
+_SECCOMP_RET_ERRNO = 0x00050000
+_SECCOMP_RET_ALLOW = 0x7FFF0000
+_BPF_LD_W_ABS = 0x20     # A = 32-bit word at offset k of seccomp_data
+_BPF_JEQ_K = 0x15        # if A == k jump jt else jump jf
+_BPF_JGE_K = 0x35        # if A >= k jump jt else jump jf
+_BPF_RET_K = 0x06        # return k
+
+# machine -> (AUDIT_ARCH_*, syscall numbers to refuse, refuse x32 numbers?)
+_SECCOMP_ARCHES = {
+    "x86_64": (0xC000003E, {"socket": 41, "io_uring_setup": 425}, True),
+    "aarch64": (0xC00000B7, {"socket": 198, "io_uring_setup": 425}, False),
+}
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+
+def _build_network_filter():
+    """Return (filter buffer, sock_fprog) for this machine, or None if unsupported."""
+    spec = _SECCOMP_ARCHES.get(platform.machine())
+    if spec is None or not sys.platform.startswith("linux"):
+        return None
+    arch, numbers, deny_x32 = spec
+    deny = _SECCOMP_RET_ERRNO | errno.EACCES
+    body = []   # (code, k, jump-to-label-if-true, jump-to-label-if-false)
+    if deny_x32:
+        body.append((_BPF_JGE_K, 0x40000000, "deny", None))
+    for nr in numbers.values():
+        body.append((_BPF_JEQ_K, nr, "deny", None))
+    # Layout: 0 load arch, 1 check arch, 2 load nr, body..., allow, deny, kill
+    n = 3 + len(body)
+    labels = {"allow": n, "deny": n + 1, "kill": n + 2}
+    prog = [(_BPF_LD_W_ABS, 0, 0, 4),
+            (_BPF_JEQ_K, 0, labels["kill"] - 2, arch),
+            (_BPF_LD_W_ABS, 0, 0, 0)]
+    for i, (code, k, jt, jf) in enumerate(body, start=3):
+        to = lambda label: 0 if label is None else labels[label] - (i + 1)   # noqa: E731
+        prog.append((code, to(jt), to(jf), k))
+    prog += [(_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW),
+             (_BPF_RET_K, 0, 0, deny),
+             (_BPF_RET_K, 0, 0, _SECCOMP_RET_KILL_PROCESS)]
+    raw = b"".join(struct.pack("=HBBI", code, jt, jf, k) for code, jt, jf, k in prog)
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    return buf, _SockFprog(len(prog), ctypes.addressof(buf))
+
+
+# Built ONCE here, before any fork(): the child only has to make two prctl()
+# calls and allocates nothing (it may already be under tight limits).
+_NETWORK_FILTER = _build_network_filter()
+_LIBC = ctypes.CDLL(None, use_errno=True)
+
+
+def _install_network_filter():
+    """Called in the child, after the uid drop and before execve()."""
+    if _NETWORK_FILTER is None:
+        raise OSError(errno.ENOSYS, "no seccomp filter for this architecture")
+    if _LIBC.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, f"prctl(PR_SET_NO_NEW_PRIVS): {os.strerror(e)}")
+    if _LIBC.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(_NETWORK_FILTER[1]), 0, 0) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, f"prctl(PR_SET_SECCOMP): {os.strerror(e)}")
+
+
+def _probe_network_filter():
+    """
+    Install the filter in a throw-away child and check that socket() really
+    fails with EACCES (and that ordinary system calls still work).
+    """
+    if _NETWORK_FILTER is None:
+        return False
+    import socket   # only for the probe, never in the sandboxed child
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            _install_network_filter()
+            os.getpid()
+            try:
+                socket.socket(socket.AF_INET, socket.SOCK_STREAM).close()
+            except PermissionError:
+                code = 0
+        except BaseException:
+            pass
+        os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
 
 
 # ============================================================================
@@ -564,7 +696,7 @@ def _reset_signals():
     signal.pthread_sigmask(signal.SIG_SETMASK, set())
 
 
-def _child_main(err_w, argv, env, stdio_fds, limits, chroot_dir, cwd, creds):
+def _child_main(err_w, argv, env, stdio_fds, limits, chroot_dir, cwd, creds, no_network=False):
     """
     Runs ONLY inside the forked child. It never returns: it either becomes the
     user's program (execve) or exits with _exit().
@@ -660,7 +792,15 @@ def _child_main(err_w, argv, env, stdio_fds, limits, chroot_dir, cwd, creds):
                 raise RuntimeError("privilege drop failed: process could become root again")
             say("privileges_dropped", uid=os.getuid(), euid=os.geteuid(), gid=os.getgid())
 
-        # --- 7. address-space limit, applied LAST ----------------------------
+        # --- 7. no network ---------------------------------------------------
+        # A seccomp filter makes socket() fail with EACCES from here on, for
+        # this process, everything it execs and everything it forks.
+        if no_network:
+            step = "seccomp"
+            _install_network_filter()
+            say("network_blocked", note="seccomp: socket() and io_uring_setup() now fail with EACCES")
+
+        # --- 8. address-space limit, applied LAST ----------------------------
         # RLIMIT_AS caps the total virtual memory. The child is still a copy of
         # the Python judge, which already maps a lot of memory. If we lowered
         # the limit early, Python itself could fail to allocate the few bytes it
@@ -677,7 +817,7 @@ def _child_main(err_w, argv, env, stdio_fds, limits, chroot_dir, cwd, creds):
             resource.setrlimit(resource.RLIMIT_AS, (as_bytes, as_bytes))
             os.write(err_w, as_message)
 
-        # --- 8. become the user's program ------------------------------------
+        # --- 9. become the user's program ------------------------------------
         # execve() replaces this process image. On success it never returns, the
         # close-on-exec pipe closes, and the parent knows we are running.
         step = "execve"
@@ -699,7 +839,7 @@ def _child_main(err_w, argv, env, stdio_fds, limits, chroot_dir, cwd, creds):
 # The parent side of fork(): start the child, watch it, collect the result
 # ============================================================================
 def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
-           limits, wall_limit_s, cwd, chroot_dir=None, creds=None, env=None):
+           limits, wall_limit_s, cwd, chroot_dir=None, creds=None, env=None, no_network=False):
     """
     Start `argv` in a sandboxed child, wait for it, and return a result dict.
 
@@ -731,7 +871,7 @@ def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
         if pid == 0:
             try:
                 _child_main(err_w, argv_b, env_b, (stdin_fd, stdout_fd, stderr_fd),
-                            limits, chroot_dir, cwd, creds)
+                            limits, chroot_dir, cwd, creds, no_network)
             finally:
                 os._exit(127)   # unreachable in practice; never return into the parent's code
 
@@ -1137,6 +1277,7 @@ class Sandbox:
             wall_limit_s=config.COMPILE_TIME_LIMIT_S,
             cwd=self.build_dir, chroot_dir=None, creds=self._creds,
             env={"PATH": "/usr/bin:/bin", "TMPDIR": self.build_dir, "HOME": self.build_dir, "LANG": "C"},
+            no_network=self.iso.no_network,
         )
         time_ms = round(result["wall_s"] * 1000)
 
@@ -1207,7 +1348,10 @@ class Sandbox:
         out = os.path.join(self.io_dir, "floor.out")
         result = _spawn([true_path], events=EventLog(), label="calibration",
                         stdin_path=os.devnull, stdout_path=out, stderr_path=out,
-                        limits={}, wall_limit_s=5.0, cwd=self.io_dir, env={"PATH": "/usr/bin:/bin"})
+                        limits={}, wall_limit_s=5.0, cwd=self.io_dir, env={"PATH": "/usr/bin:/bin"},
+                        # Same setup as a real test: installing the seccomp
+                        # filter touches pages too, which ru_maxrss counts.
+                        no_network=self.iso.no_network)
         return result["maxrss_kb"]
 
     def run_test(self, index, input_path, expected_path, checker=None):
@@ -1236,6 +1380,7 @@ class Sandbox:
             chroot_dir=self.root_dir if self.iso.chroot else None,
             creds=self._creds,
             env={"PATH": "/usr/bin:/bin", "HOME": cwd, "LANG": "C.UTF-8", "PYTHONIOENCODING": "utf-8"},
+            no_network=self.iso.no_network,
         )
 
         with open(stderr_path, "rb") as f:

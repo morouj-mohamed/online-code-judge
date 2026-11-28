@@ -48,6 +48,7 @@ function renderIsolation(iso) {
   const items = [
     ["chroot jail", iso.chroot, "the program sees only the jail folder as '/'"],
     [`uid drop (uid ${iso.sandbox_uid_base}+worker)`, iso.drop_privileges, "runs without root, one uid per worker"],
+    ["no network (seccomp)", iso.no_network, "socket() fails with EACCES: hidden tests cannot be sent anywhere"],
     ["resource limits (setrlimit)", true, "CPU, memory, processes, file size, open files"],
     ["own process group (setsid)", true, "killpg() stops the program and all its children"],
     ["wall-clock watchdog", true, "SIGKILL for programs that sleep or block"],
@@ -57,7 +58,7 @@ function renderIsolation(iso) {
       ${icon(on ? "circle-check" : "circle-x", { size: 15 })}<span><strong>${escapeHtml(name)}</strong>
       <span class="subtle">${on ? "" : "not available here · "}${escapeHtml(why)}</span></span>
       <span class="sr-only">${on ? "active" : "not active"}</span></li>`).join("")}</ul>
-    <p class="subtle hint">Probed at start-up: the judge TRIES chroot and setuid in a throw-away child and reports what the kernel allowed.</p>`;
+    <p class="subtle hint">Probed at start-up: the judge TRIES chroot, setuid and the seccomp filter in a throw-away child and reports what the kernel allowed.</p>`;
 }
 
 // ------------------------------------------------------------- 4. limits

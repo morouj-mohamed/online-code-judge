@@ -16,6 +16,7 @@ const STEPS = {
   limits_applied: { title: "setrlimit()", explain: "Kernel-enforced caps: CPU seconds, file size, open files, processes, no core dump. The program can never raise them again." },
   chroot_done: { title: "chroot()", explain: "The jail folder becomes '/': the real file system is invisible to the program." },
   privileges_dropped: { title: "setresuid()", explain: "Root is given up for good: the program runs as an unprivileged uid (one per worker)." },
+  network_blocked: { title: "seccomp()", explain: "A seccomp filter is installed: from now on socket() fails with EACCES, so the program (and anything it forks or execs) has no network. The filter can never be removed." },
   address_space_limit_applied: { title: "setrlimit(RLIMIT_AS)", explain: "The memory cap is set LAST, so the Python copy still has room to finish the steps above." },
   exec: { title: "execve()", explain: "The copy is replaced by the user's program (same PID). The close-on-exec pipe hits end-of-file, which tells the parent exec succeeded." },
   exec_failed: { title: "execve() failed", explain: "The kernel refused to start the program; the child reports errno through the pipe and exits." },
