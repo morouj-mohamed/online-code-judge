@@ -68,7 +68,7 @@ ended it.
 **OS Inspector** (`/inspector`) — every number comes from the running judge, nothing is animated for show:
 worker pool, the bounded queue with its two semaphores and mutex, the process lifecycle of any run
 (`fork → setsid → dup2 → setrlimit → chroot → setresuid → seccomp → setrlimit(RLIMIT_AS) → execve → exit / signal → wait4`),
-the exact rlimits applied, the isolation level, a filterable event log, a stress test, and an
+the exact rlimits applied, the isolation level, a filterable event log, a stress test (teacher only), and an
 "OS concept" drawer that links each panel to the function that implements it.
 
 ## The operating-system concepts, and where they are in the code
@@ -154,6 +154,8 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   (`SYS_CHROOT, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER`), with `no-new-privileges`.
 - Hidden tests never leave the server: messages are rewritten (`public_message()`) so neither the expected
   output nor the input (a program could copy stdin to stderr and crash) can leak.
+- The Inspector's stress test (20 submissions with infinite loops and a fork bomb) is admin-only: anyone
+  pressing it would otherwise delay every student's verdict.
 - Passwords: salted scrypt hashes; login tokens stored as SHA-256; `HttpOnly` cookies; rate limits on login,
   submit and sample runs; Origin check on every state-changing request; strict Content-Security-Policy
   (`script-src 'self'`); uploads are type-checked from their bytes (no SVG/HTML).
@@ -193,7 +195,7 @@ All of these also run automatically on every push (GitHub Actions, badge at the 
 |---|---|
 | `docker compose run --rm judge python3 tools/run_verdict_tests.py --reference` | every verdict (infinite loop, fork bomb, memory hog, file-write bomb, segfault, division by zero…) and the reference solutions of all problems |
 | `docker compose run --rm judge python3 tools/test_concurrency.py` | worker pool, bounded queue, back-pressure, no lost or doubled submissions, no zombies |
-| `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 100 checks with exams off, 103 with `JUDGE_EXAMS=1` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
+| `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 102 checks with exams off, 105 with `JUDGE_EXAMS=1` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
 | `docker compose exec judge python3 tools/stress.py --plain` | 20 mixed submissions at once, each with its expected verdict |
 
 `TESTING.md` is the manual checklist (100 numbered items) for everything in the user interface.

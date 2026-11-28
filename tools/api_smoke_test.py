@@ -197,6 +197,14 @@ def read(path):
         return f.read()
 
 
+# Words for the leak scan. A decimal number is ONE token: every response is full
+# of timestamps such as 1764347256.237464, and splitting them at the "." turned
+# their fraction into a 6-digit "word" that matched a hidden-test number by
+# pure chance (about 4% of runs). A hidden value that really leaks still matches,
+# whole: an integer as itself, a decimal with its fraction.
+TOKEN_RE = re.compile(r"-?\d+(?:\.\d+)+|[-\w]+")
+
+
 def hidden_tokens():
     """
     Tokens that appear in hidden test files but NOT in anything public
@@ -212,9 +220,9 @@ def hidden_tokens():
         public = " ".join(read(os.path.join(folder, n)) for n in
                           ("statement.md", "sample.in", "sample.out", "meta.json")
                           if os.path.exists(os.path.join(folder, n)))
-        public_tokens = set(re.findall(r"[-\w]+", public))
+        public_tokens = set(TOKEN_RE.findall(public))
         for name in os.listdir(tests):
-            for token in re.findall(r"[-\w]+", read(os.path.join(tests, name))):
+            for token in TOKEN_RE.findall(read(os.path.join(tests, name))):
                 if len(token) >= 6 and token not in public_tokens:
                     tokens.add(token)
     return tokens
@@ -225,6 +233,33 @@ def follow(client, sid, since):
     events = client.stream(f"/api/stream?submission={sid}&since={since}")
     finals = [d for n, d in events if n == "submission" and d.get("status") in FINAL]
     return events, (finals[-1] if finals else None)
+
+
+def stress_burst(client):
+    """The Inspector's stress test: 20 mixed submissions at once (admins only)."""
+    status, payload, _ = client.request("POST", "/api/inspector/stress")
+    check("POST /api/inspector/stress -> 202, 20 queued",
+          status == 202 and payload["submitted"] + payload["rejected"] == 20,
+          f"{payload.get('submitted')} queued, {payload.get('rejected')} rejected")
+    status2, payload2, _ = client.request("POST", "/api/inspector/stress")
+    check("a second burst right away -> 429", status2 == 429 and is_error(payload2, "rate_limited"))
+    max_queue, busy_seen = 0, 0
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        _, st, _ = client.request("GET", "/api/inspector/state")
+        max_queue = max(max_queue, st["queue"]["length"])
+        busy_seen = max(busy_seen, sum(w["state"] == "busy" for w in st["workers"]))
+        if st["outstanding"] == 0:
+            break
+        time.sleep(0.5)
+    check("the pool drained the burst", st["outstanding"] == 0,
+          f"max queue length {max_queue}, max busy workers {busy_seen}")
+    wrong = []
+    for item in payload["submissions"]:
+        _, row, _ = client.request("GET", f"/api/submissions/{item['id']}")
+        if row["status"] != item["expected"] or row["failed_test"] != item["expected_failed_test"]:
+            wrong.append(f"{item['program']}: {row['status']}")
+    check("every stress submission got its expected verdict", not wrong, "; ".join(wrong))
 
 
 def main():
@@ -419,31 +454,11 @@ def main():
           f"codes {codes[0]}x10 then {codes[10]}, Retry-After {retry_after}")
 
     # ------------------------------------------------------------ 9. stress
-    if not args.skip_stress:
-        print("[9] Stress: 20 submissions at once")
-        status, payload, _ = alice.request("POST", "/api/inspector/stress")
-        check("POST /api/inspector/stress -> 202, 20 queued",
-              status == 202 and payload["submitted"] + payload["rejected"] == 20,
-              f"{payload.get('submitted')} queued, {payload.get('rejected')} rejected")
-        status2, payload2, _ = alice.request("POST", "/api/inspector/stress")
-        check("a second burst right away -> 429", status2 == 429 and is_error(payload2, "rate_limited"))
-        max_queue, busy_seen = 0, 0
-        deadline = time.monotonic() + 180
-        while time.monotonic() < deadline:
-            _, st, _ = alice.request("GET", "/api/inspector/state")
-            max_queue = max(max_queue, st["queue"]["length"])
-            busy_seen = max(busy_seen, sum(w["state"] == "busy" for w in st["workers"]))
-            if st["outstanding"] == 0:
-                break
-            time.sleep(0.5)
-        check("the pool drained the burst", st["outstanding"] == 0,
-              f"max queue length {max_queue}, max busy workers {busy_seen}")
-        wrong = []
-        for item in payload["submissions"]:
-            _, row, _ = alice.request("GET", f"/api/submissions/{item['id']}")
-            if row["status"] != item["expected"] or row["failed_test"] != item["expected_failed_test"]:
-                wrong.append(f"{item['program']}: {row['status']}")
-        check("every stress submission got its expected verdict", not wrong, "; ".join(wrong))
+    # Only the teacher may start a stress test: 20 submissions with infinite
+    # loops would delay every student's verdict. The burst itself runs in [12].
+    print("[9] Stress test is admin-only")
+    status, payload, _ = alice.request("POST", "/api/inspector/stress")
+    check("POST /api/inspector/stress anonymous -> 401", status == 401 and is_error(payload, "login_required"))
 
     # ------------------------------------------------------------ 10. pages
     print("[10] HTML pages")
@@ -504,6 +519,8 @@ def main():
     status, payload, _ = dave.request("GET", "/api/admin/problems")
     status_anon, _, _ = Client(args.base).request("GET", "/api/admin/problems")
     check("admin API: normal user -> 403, anonymous -> 401", status == 403 and status_anon == 401)
+    status, payload, _ = dave.request("POST", "/api/inspector/stress")
+    check("stress test: normal user -> 403", status == 403 and is_error(payload, "admin_only"))
 
     # ------------------------------------------------------------ 12. admin
     print("[12] Admin: problems")
@@ -514,6 +531,9 @@ def main():
         admin = Client(args.base)
         status, _, _ = admin.request("POST", "/api/auth/login", body={"username": "smoke-admin", "password": admin_password})
         check("admin logs in", status == 200)
+        if not args.skip_stress:
+            print("[12a] Stress: 20 submissions at once (as the admin)")
+            stress_burst(admin)
         slug = "smoke-" + secrets.token_hex(3)
         draft = {"slug": slug, "index": "Z", "title": "Sum of Three", "difficulty": "Easy", "tags": ["math"],
                  "time_limit_ms": 1000, "memory_limit_mb": 256,
@@ -698,13 +718,18 @@ def main():
     # ------------------------------------------------------------ 13. leak scan
     print("[13] Leak scan over every response body")
     tokens = hidden_tokens()
+    bodies = alice.bodies + bob.bodies + carol.bodies + dave.bodies
     seen = set()
-    for body in alice.bodies + bob.bodies + carol.bodies + dave.bodies:
-        seen.update(re.findall(r"[-\w]+", body))
+    for body in bodies:
+        seen.update(TOKEN_RE.findall(body))
     leaked = sorted(tokens & seen)
-    check(f"none of the {len(tokens)} hidden-test tokens appeared in "
-          f"{len(alice.bodies) + len(bob.bodies) + len(carol.bodies) + len(dave.bodies)} responses",
-          not leaked, ", ".join(leaked[:5]))
+    where = []
+    for token in leaked[:3]:   # show where each leak was, to tell a real one from a coincidence
+        body = next(b for b in bodies if token in TOKEN_RE.findall(b))
+        at = body.find(token)
+        where.append(f"{token} in ...{body[max(0, at - 40):at + len(token) + 10]!r}...")
+    check(f"none of the {len(tokens)} hidden-test tokens appeared in {len(bodies)} responses",
+          not leaked, "; ".join(where))
 
     passed = sum(RESULTS)
     print(f"\n{passed}/{len(RESULTS)} checks passed in {time.monotonic() - started:.1f} s")

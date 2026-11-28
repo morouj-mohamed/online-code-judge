@@ -1217,6 +1217,10 @@ def create_app(service=None):
 
     @app.post("/api/inspector/stress")
     def inspector_stress():
+        # Teacher only: 20 submissions with infinite loops and a fork bomb keep
+        # every worker busy, so anyone else pressing it would delay every
+        # student's verdict (about 0.3 s -> 16 s after three presses).
+        require_admin()
         rate_limit("stress")
         return jsonify(service.stress(g.viewer)), 202
 

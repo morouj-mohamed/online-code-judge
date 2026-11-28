@@ -50,10 +50,14 @@
         <div><p class="eyebrow">Tests run, last 60 s</p><p class="big-num js-tp-tests">0</p><p class="subtle js-tp-total">since this page opened: 0</p></div>
       </div>
       <div class="tp-bars js-tp-bars" role="img" aria-label="Submissions finished per 5 seconds, last 2 minutes"></div>
+      {% if viewer and viewer.is_admin %}
       <button class="btn btn-primary btn-block js-stress" type="button">
         <span data-icon="activity" data-size="14"></span><span class="btn-label-idle">Stress test: 20 mixed submissions</span><span class="btn-label-busy">Queuing…</span>
       </button>
       <p class="subtle hint">Correct, wrong, infinite loops, a fork bomb, a memory hog… all through the real sandbox.</p>
+      {% else %}
+      <p class="subtle hint">The teacher can start a stress test here: 20 mixed submissions through the real sandbox.</p>
+      {% endif %}
     </section>
 
     <!-- 2. Queue -->
