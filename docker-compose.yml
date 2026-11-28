@@ -51,7 +51,12 @@ services:
 
     # Second line of defence behind RLIMIT_NPROC and the process-group kill:
     # the whole container may never hold more than this many processes.
-    pids_limit: 512
+    # The count includes THREADS, and the web server uses one thread per open
+    # page (live stream, capped by JUDGE_SSE_MAX_STREAMS = 800). So this must
+    # stay well above that cap plus the workers' programs (3 x RLIMIT_NPROC 32)
+    # plus compilers, or a full class would stop judging. A fork bomb is still
+    # stopped by RLIMIT_NPROC (32 per worker uid) long before this.
+    pids_limit: 2048
     mem_limit: 2g
 
     # Every submission is built and run under /tmp. A tmpfs keeps it in RAM and

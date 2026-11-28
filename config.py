@@ -214,6 +214,13 @@ SAMPLE_WAIT_S = 10.0                       # wait this long for a free runner, t
 # the connection open and a closed browser tab is noticed (the write fails).
 SSE_HEARTBEAT_S = 15.0
 SSE_RETRY_MS = 2000                        # how long the browser waits before reconnecting
+# Open live streams. Each one holds a server thread and a descriptor for as long
+# as the page is open, so without a cap one script could open thousands. The
+# per-IP cap is generous on purpose: a lab of 50 PCs often reaches the server
+# from ONE address, with two or three tabs each. Refused streams get 429/503
+# and the page retries by itself a few seconds later.
+SSE_MAX_STREAMS = int(os.environ.get("JUDGE_SSE_MAX_STREAMS", "800"))
+SSE_MAX_STREAMS_PER_IP = int(os.environ.get("JUDGE_SSE_MAX_STREAMS_PER_IP", "200"))
 
 SUBMISSIONS_PAGE_MAX = 100                 # GET /api/submissions?limit=... upper bound
 STRESS_SUBMISSIONS = 20                    # POST /api/inspector/stress fires this many

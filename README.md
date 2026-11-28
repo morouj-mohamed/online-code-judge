@@ -154,6 +154,10 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   (`SYS_CHROOT, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER`), with `no-new-privileges`.
 - Hidden tests never leave the server: messages are rewritten (`public_message()`) so neither the expected
   output nor the input (a program could copy stdin to stderr and crash) can leak.
+- **Open pages are capped:** every page keeps one live stream (a thread and a descriptor on the server). At most
+  800 in total and 200 per address (a lab behind one IP still fits); more get 429/503 and the page retries with
+  back-off. The sandbox waits on its pipes with `poll()`, not `select()`, which fails for descriptors above
+  1023 and used to stop all judging once about a thousand pages were open.
 - The Inspector's stress test (20 submissions with infinite loops and a fork bomb) is admin-only: anyone
   pressing it would otherwise delay every student's verdict.
 - Passwords: salted scrypt hashes; login tokens stored as SHA-256; `HttpOnly` cookies; rate limits on login,
@@ -194,9 +198,10 @@ All of these also run automatically on every push (GitHub Actions, badge at the 
 | Command | What it checks |
 |---|---|
 | `docker compose run --rm judge python3 tools/run_verdict_tests.py --reference` | every verdict (infinite loop, fork bomb, memory hog, file-write bomb, segfault, division by zero…) and the reference solutions of all problems |
-| `docker compose run --rm judge python3 tools/test_concurrency.py` | worker pool, bounded queue, back-pressure, no lost or doubled submissions, no zombies |
+| `docker compose run --rm judge python3 tools/test_concurrency.py` | worker pool, bounded queue, back-pressure, no lost or doubled submissions, no zombies, judging with more than 1024 descriptors open |
 | `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 102 checks with exams off, 105 with `JUDGE_EXAMS=1` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
 | `docker compose exec judge python3 tools/stress.py --plain` | 20 mixed submissions at once, each with its expected verdict |
+| `docker compose exec judge python3 tools/test_streams.py` | the cap on open live streams: one address over its share gets 429, judging keeps working, every slot comes back |
 
 `TESTING.md` is the manual checklist (100 numbered items) for everything in the user interface.
 `docs/PRESENTATION.md` (Arabic) explains the whole project for a presentation: the OS concepts, every page, a demo script and likely questions.
@@ -215,6 +220,7 @@ Set these as environment variables (e.g. in `docker-compose.yml`):
 | `JUDGE_ALLOW_SIGNUP` | `1` | `0` = only the teacher creates accounts |
 | `JUDGE_COOKIE_SECURE` | `0` | `1` behind real HTTPS |
 | `JUDGE_EXAMS` | `0` | `1` turns on exam mode and class accounts in bulk; `0` is a practice site where students sign up themselves |
+| `JUDGE_SSE_MAX_STREAMS` / `JUDGE_SSE_MAX_STREAMS_PER_IP` | `800` / `200` | how many live streams (one per open page) the server keeps open in total and per address; over the cap the page gets 429/503 and retries by itself |
 | `JUDGE_TRUSTED_PROXIES` | `0` | `1` behind one reverse proxy (nginx, Caddy): read the client IP from `X-Forwarded-For`, so rate limits are per student, not shared by everyone |
 | `JUDGE_HOST` / `JUDGE_PORT` | `127.0.0.1` / `5000` | where the server listens |
 | `JUDGE_COURSE`, `JUDGE_INSTITUTION`, `JUDGE_TEAM`, `JUDGE_YEAR` | | footer text |
