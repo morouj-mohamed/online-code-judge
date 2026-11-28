@@ -237,12 +237,16 @@ def main():
     alice = Client(args.base)     # the main session
     bob = Client(args.base)       # a second, unrelated session
 
-    print(f"Testing {args.base}\n")
+    print(f"Testing {args.base}")
     try:
         status, payload, _ = alice.request("GET", "/api")
     except urllib.error.URLError as err:
         print(f"Cannot reach the server: {err}. Start it with: python3 app.py")
         return 1
+    # JUDGE_EXAMS: with exams off the exam checks become "is it really off?" checks.
+    _, health, _ = alice.request("GET", "/api/health")
+    exams = bool(health.get("exams"))
+    print(f"Exams: {'on' if exams else 'off (JUDGE_EXAMS=0)'}\n")
 
     # ------------------------------------------------------------ 1. problems
     print("[1] Problems")
@@ -567,7 +571,10 @@ def main():
         now = time.time()
         c_slug = "smoke-contest-" + secrets.token_hex(3)
         body = {"slug": c_slug, "title": "Smoke Contest", "description": "Good luck", "starts_at": now - 5,
-                "ends_at": now + 600, "problems": ["sum-two", "max-array"], "exam_mode": True, "max_exits": 2}
+                "ends_at": now + 600, "problems": ["sum-two", "max-array"], "exam_mode": exams, "max_exits": 2}
+        if not exams:
+            status, payload, _ = admin.request("POST", "/api/admin/contests", body={**body, "exam_mode": True})
+            check("exams off: a contest with exam mode -> 400", status == 400 and is_error(payload, "invalid_contest"))
         status, payload, _ = admin.request("POST", "/api/admin/contests", body={**body, "ends_at": now - 10})
         check("contest ending before it starts -> 400", status == 400 and is_error(payload, "invalid_contest"))
         status, payload, _ = admin.request("POST", "/api/admin/contests", body=body)
@@ -603,23 +610,37 @@ def main():
             csv_text = resp.read().decode("utf-8-sig")
         check("CSV export: admin only, one line per student", status == 403 and csv_text.startswith("Rank,Username")
               and frank.name in csv_text and erin.name in csv_text)
-        # exam mode: two exits lock frank; the server then refuses his submissions
-        for kind in ("tab_hidden", "fullscreen_exit"):
-            st, exam, _ = frank.request("POST", f"/api/contests/{c_slug}/integrity", body={"kind": kind})
-        check("exam mode: the 2nd exit locks the exam", exam["locked"] is True and exam["exits"] == 2)
-        st, payload, _ = frank.request("POST", "/api/submit", body={"problem": "max-array", "language": "python",
-                                                                    "code": quick_py, "contest": c_slug})
-        check("a locked student's submission is refused BY THE SERVER", st == 403 and is_error(payload, "exam_locked"))
-        _, table, _ = admin.request("GET", f"/api/contests/{c_slug}/standings")
-        frow = next(r for r in table["rows"] if r["username"] == frank.name)
-        check("the teacher sees the exits and the lock", frow["locked"] and frow["integrity"]["total"] == 2)
-        st, _, _ = admin.request("POST", f"/api/admin/contests/{c_slug}/unlock", body={"username": frank.name})
-        _, status_after, _ = frank.request("GET", f"/api/contests/{c_slug}/exam-status")
-        check("unlock -> the student can continue, exit count back to 0",
-              st == 200 and not status_after["locked"] and status_after["exits"] == 0)
+        if exams:
+            # exam mode: two exits lock frank; the server then refuses his submissions
+            for kind in ("tab_hidden", "fullscreen_exit"):
+                st, exam, _ = frank.request("POST", f"/api/contests/{c_slug}/integrity", body={"kind": kind})
+            check("exam mode: the 2nd exit locks the exam", exam["locked"] is True and exam["exits"] == 2)
+            st, payload, _ = frank.request("POST", "/api/submit", body={"problem": "max-array", "language": "python",
+                                                                        "code": quick_py, "contest": c_slug})
+            check("a locked student's submission is refused BY THE SERVER", st == 403 and is_error(payload, "exam_locked"))
+            _, table, _ = admin.request("GET", f"/api/contests/{c_slug}/standings")
+            frow = next(r for r in table["rows"] if r["username"] == frank.name)
+            check("the teacher sees the exits and the lock", frow["locked"] and frow["integrity"]["total"] == 2)
+            st, _, _ = admin.request("POST", f"/api/admin/contests/{c_slug}/unlock", body={"username": frank.name})
+            _, status_after, _ = frank.request("GET", f"/api/contests/{c_slug}/exam-status")
+            check("unlock -> the student can continue, exit count back to 0",
+                  st == 200 and not status_after["locked"] and status_after["exits"] == 0)
+        else:
+            # exams off: leaving the page is not recorded and can never lock a student
+            for kind in ("tab_hidden", "fullscreen_exit", "tab_hidden"):
+                st, exam, _ = frank.request("POST", f"/api/contests/{c_slug}/integrity", body={"kind": kind})
+            st, payload, _ = frank.request("POST", "/api/submit", body={"problem": "max-array", "language": "python",
+                                                                        "code": quick_py, "contest": c_slug})
+            check("exams off: page exits are not recorded and nobody is locked",
+                  not exam.get("recorded") and st == 202, f"integrity -> {exam}, submit -> {st}")
+            if st == 202:
+                follow(frank, payload["id"], payload["seq"])
+            _, detail_c, _ = frank.request("GET", f"/api/contests/{c_slug}")
+            check("exams off: the contest says it is not an exam", detail_c.get("exam_mode") is False)
         st, user_page, _ = admin.request("GET", f"/api/admin/users/{frank.name}")
-        check("student page: totals, problems and exam events", st == 200 and user_page["totals"]["solved"] == 1
-              and len(user_page["exam_events"]) == 2)
+        check("student page: totals, problems and exam events",
+              st == 200 and user_page["totals"]["solved"] == 1
+              and len(user_page["exam_events"]) == (2 if exams else 0))
         # similarity: erin's accepted code renamed by "gina" must match it
         gina = Client(args.base)
         gina.request("POST", "/api/auth/signup", body={"username": "smoke_g_" + secrets.token_hex(3), "password": password})
@@ -652,17 +673,25 @@ def main():
         rows = [{"username": f"cls_{tag}_a"}, {"username": f"cls_{tag}_b", "password": "chosen-pass-1"},
                 {"username": "bad@mail.com"}, {"username": f"cls_{tag}_a"}]
         st, bulk, _ = admin.request("POST", "/api/admin/users/bulk", body={"users": rows})
-        check("bulk create: 2 created, email and duplicate skipped",
-              st == 201 and len(bulk["created"]) == 2 and len(bulk["skipped"]) == 2,
-              ", ".join(f"{s_['username']}: {s_['reason'][:30]}" for s_ in bulk["skipped"]))
-        gen = next(u for u in bulk["created"] if u["username"].endswith("_a"))
-        st, _, _ = Client(args.base).request("POST", "/api/auth/login", body={"username": gen["username"], "password": gen["password"]})
-        check("a generated password works", st == 200 and len(gen["password"]) == 10)
-        st, _, _ = erin.request("POST", "/api/admin/users/bulk", body={"users": rows})
-        check("bulk create is admin-only", st == 403)
-        st, reset, _ = admin.request("POST", f"/api/admin/users/{gen['username']}/reset-password", body={})
-        st_old, _, _ = Client(args.base).request("POST", "/api/auth/login", body={"username": gen["username"], "password": gen["password"]})
-        st_new, _, _ = Client(args.base).request("POST", "/api/auth/login", body={"username": gen["username"], "password": reset["password"]})
+        if exams:
+            check("bulk create: 2 created, email and duplicate skipped",
+                  st == 201 and len(bulk["created"]) == 2 and len(bulk["skipped"]) == 2,
+                  ", ".join(f"{s_['username']}: {s_['reason'][:30]}" for s_ in bulk["skipped"]))
+            gen = next(u for u in bulk["created"] if u["username"].endswith("_a"))
+            st, _, _ = Client(args.base).request("POST", "/api/auth/login", body={"username": gen["username"], "password": gen["password"]})
+            check("a generated password works", st == 200 and len(gen["password"]) == 10)
+            st, _, _ = erin.request("POST", "/api/admin/users/bulk", body={"users": rows})
+            check("bulk create is admin-only", st == 403)
+            target, old_password = gen["username"], gen["password"]
+        else:
+            st_page, _, _ = admin.request("GET", "/admin/students")
+            check("exams off: no class accounts (API and page -> 404)",
+                  st == 404 and is_error(bulk, "exams_off") and st_page == 404, f"api {st}, page {st_page}")
+            # a student who signed up alone can still get a new password from the teacher
+            target, old_password = erin.name, password
+        st, reset, _ = admin.request("POST", f"/api/admin/users/{target}/reset-password", body={})
+        st_old, _, _ = Client(args.base).request("POST", "/api/auth/login", body={"username": target, "password": old_password})
+        st_new, _, _ = Client(args.base).request("POST", "/api/auth/login", body={"username": target, "password": reset["password"]})
         check("reset password: old one refused, new one works", st == 200 and st_old == 401 and st_new == 200)
         demote_admin()
 

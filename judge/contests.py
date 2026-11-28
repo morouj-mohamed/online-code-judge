@@ -81,6 +81,8 @@ def clean(data, creating, known_problems):
         if slug_ not in known_problems:
             raise ContestError(f"unknown problem: {slug_}")
     exam_mode = bool(data.get("exam_mode", False))
+    if exam_mode and not config.EXAMS_ENABLED:
+        raise ContestError("exam mode is turned off on this server (JUDGE_EXAMS=0)")
     try:
         max_exits = int(data.get("max_exits", 0) or 0)
     except (TypeError, ValueError):

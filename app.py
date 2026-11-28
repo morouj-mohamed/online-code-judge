@@ -688,6 +688,7 @@ def create_app(service=None):
     @app.context_processor
     def template_globals():
         return {"viewer": g.get("viewer"), "allow_signup": config.ALLOW_SIGNUP, "site_name": config.SITE_NAME,
+                "exams_enabled": config.EXAMS_ENABLED,
                 "about": {"course": config.COURSE_NAME, "institution": config.INSTITUTION,
                           "team": config.TEAM, "year": config.PROJECT_YEAR, "repo": config.REPOSITORY_URL}}
 
@@ -931,6 +932,8 @@ def create_app(service=None):
             return redirect(f"/login?next={request.path}")
         if not g.viewer.is_admin:
             abort(404)
+        if not config.EXAMS_ENABLED:
+            abort(404)
         return render_template("admin_students.html", page="admin")
 
     @app.get("/admin/similarity")
@@ -1019,7 +1022,8 @@ def create_app(service=None):
         ok = db_ok and not snap["closing"] and alive == len(snap["workers"]) > 0
         body = {"ok": ok, "database": db_ok, "workers": len(snap["workers"]), "workers_alive": alive,
                 "busy": sum(1 for w in snap["workers"] if w["state"] == "busy"),
-                "queue": snap["queue"]["length"], "isolation": sandbox.get_isolation().level}
+                "queue": snap["queue"]["length"], "isolation": sandbox.get_isolation().level,
+                "exams": config.EXAMS_ENABLED}
         response = jsonify(body)
         response.status_code = 200 if ok else 503
         return response
@@ -1494,7 +1498,7 @@ def create_app(service=None):
             "problems": sorted(per_problem.values(), key=lambda p: p["problem"]),
             "submissions": [public_submission(r) for r in subs[:300]],
             "exam_events": [{**e, "label": contestmod.EVENT_KINDS.get(e["kind"], e["kind"])}
-                            for e in service.db.contest_events_of_user(user["id"])],
+                            for e in service.db.contest_events_of_user(user["id"])] if config.EXAMS_ENABLED else [],
         })
 
     # ------------------------------------------- admin: accounts in bulk
@@ -1504,7 +1508,10 @@ def create_app(service=None):
         Create many student accounts at once (a class list). Each one gets a
         random password, returned ONCE in this answer (the server keeps only
         the hash), so the teacher can print or download them right away.
+        Only with exams on: in practice mode students sign up themselves.
         """
+        if not config.EXAMS_ENABLED:
+            raise ApiError(404, "exams_off", "class accounts are only available with exams on (JUDGE_EXAMS=1)")
         require_admin()
         body = read_json()
         rows = body.get("users")

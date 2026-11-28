@@ -469,6 +469,11 @@ class Database:
 
     def update_contest(self, contest_id, title, description, starts_at, ends_at, exam_mode=False, max_exits=0):
         with self._tx() as c:
+            if not config.EXAMS_ENABLED:
+                # Keep the saved exam settings for the day exams are turned on again.
+                c.execute("UPDATE contests SET title = ?, description = ?, starts_at = ?, ends_at = ? WHERE id = ?",
+                          (title, description, starts_at, ends_at, contest_id))
+                return
             c.execute("UPDATE contests SET title = ?, description = ?, starts_at = ?, ends_at = ?, exam_mode = ?, "
                       "max_exits = ? WHERE id = ?",
                       (title, description, starts_at, ends_at, 1 if exam_mode else 0, max_exits, contest_id))
@@ -539,15 +544,24 @@ class Database:
             c.execute("UPDATE submissions SET contest_id = NULL WHERE contest_id = ?", (contest_id,))
             c.execute("DELETE FROM contests WHERE id = ?", (contest_id,))
 
+    @staticmethod
+    def _contest(row):
+        # With exams turned off (config.EXAMS_ENABLED) every contest reads as a
+        # practice contest, so no part of the site can start exam mode or lock
+        # anyone. The stored setting itself is left untouched.
+        if row is not None and not config.EXAMS_ENABLED:
+            row["exam_mode"], row["max_exits"] = 0, 0
+        return row
+
     def get_contest(self, slug):
-        return self._one("SELECT * FROM contests WHERE slug = ?", (slug,))
+        return self._contest(self._one("SELECT * FROM contests WHERE slug = ?", (slug,)))
 
     def get_contest_by_id(self, contest_id):
-        return self._one("SELECT * FROM contests WHERE id = ?", (contest_id,))
+        return self._contest(self._one("SELECT * FROM contests WHERE id = ?", (contest_id,)))
 
     def list_contests(self, include_hidden=False):
         sql = "SELECT * FROM contests" + ("" if include_hidden else " WHERE hidden = 0")
-        return self._all(sql + " ORDER BY starts_at DESC")
+        return [self._contest(r) for r in self._all(sql + " ORDER BY starts_at DESC")]
 
     def set_contest_problems(self, contest_id, slugs):
         with self._tx() as c:
