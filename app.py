@@ -66,6 +66,7 @@ import time
 
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file, stream_with_context
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 import config
@@ -562,7 +563,8 @@ class JudgeService:
                               "default_time_ms": config.DEFAULT_TIME_LIMIT_MS,
                               "default_memory_mb": config.DEFAULT_MEMORY_LIMIT_MB},
             "isolation": {"level": iso.level, "chroot": iso.chroot,
-                          "drop_privileges": iso.drop_privileges, "description": iso.description,
+                          "drop_privileges": iso.drop_privileges, "no_network": iso.no_network,
+                          "description": iso.description,
                           "sandbox_uid_base": config.SANDBOX_UID},
             "queue": snap["queue"],
             "workers": workers,
@@ -635,6 +637,10 @@ def translate_event(service, event, viewer, allow_admin=False):
 # ============================================================================
 def create_app(service=None):
     app = Flask(__name__)
+    if config.TRUSTED_PROXIES > 0:
+        # Trust exactly that many X-Forwarded-* hops (see config.TRUSTED_PROXIES).
+        n = config.TRUSTED_PROXIES
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=n, x_proto=n, x_host=n)
     app.config["MAX_CONTENT_LENGTH"] = config.MAX_REQUEST_BYTES
     app.json.sort_keys = False
     service = service or JudgeService()

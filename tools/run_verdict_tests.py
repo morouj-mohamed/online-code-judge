@@ -44,11 +44,13 @@ VERDICT_CASES = [
     ("divide_by_zero.c",    "c",      RE,  1,    "SIGFPE"),
     ("fork_bomb.c",         "c",      TLE, 1,    ""),
     ("file_write_bomb.c",   "c",      RE,  1,    "SIGXFSZ"),
+    ("network_blocked.c",   "c",      A,   None, ""),
     ("compile_error.cpp",   "cpp",    CE,  None, "undefined_function"),
     ("correct.py",          "python", A,   None, ""),
     ("infinite_loop.py",    "python", TLE, 1,    ""),
     ("memory_hog.py",       "python", MLE, 1,    ""),
     ("runtime_error.py",    "python", RE,  1,    "ZeroDivisionError"),
+    ("network_blocked.py",  "python", A,   None, ""),
 ]
 
 EXTENSIONS = {"cpp": "cpp", "python": "py"}

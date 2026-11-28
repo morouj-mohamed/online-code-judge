@@ -179,6 +179,13 @@ SESSION_COOKIE_MAX_AGE_S = 365 * 24 * 3600
 # Send the cookie only over HTTPS. Off by default because the dev server is
 # plain HTTP; turn it on behind an HTTPS proxy.
 SESSION_COOKIE_SECURE = os.environ.get("JUDGE_COOKIE_SECURE", "0") == "1"
+# How many reverse proxies (nginx, Caddy...) sit in front of the judge. Behind
+# one, every request comes from the proxy's address, so the per-IP rate limit
+# would treat the whole class as ONE client. With 1, the client address, the
+# scheme and the host are read from the X-Forwarded-For / -Proto / -Host
+# headers the proxy adds. Leave it at 0 when there is no proxy: a client could
+# then fake those headers.
+TRUSTED_PROXIES = int(os.environ.get("JUDGE_TRUSTED_PROXIES", "0"))
 
 # Rate limits: (max requests, window in seconds), counted per session and,
 # because a client can simply throw its cookie away, also per IP address

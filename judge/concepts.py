@@ -84,9 +84,13 @@ CONCEPTS = [
     ("isolation", "Isolation",
      "chroot() changes what '/' means for the program, so the real file system is invisible. Then the "
      "child drops root with setgroups / setresgid / setresuid to an unprivileged uid (one per worker). "
-     "The judge probes at start-up which of these the kernel allows and reports the level honestly.",
-     [(sandbox._probe_isolation, "tries chroot and setuid in a throw-away child"),
-      (sandbox._child_main, "chroot(), then giving up root"),
+     "chroot() does not hide the network, so a seccomp filter (a small BPF program the kernel runs on "
+     "every system call) makes socket() fail with EACCES: the program cannot send the hidden tests "
+     "anywhere or fetch a solution. The judge probes at start-up which of these the kernel allows and "
+     "reports the level honestly.",
+     [(sandbox._probe_isolation, "tries chroot, setuid and the seccomp filter in a throw-away child"),
+      (sandbox._child_main, "chroot(), giving up root, then the seccomp filter"),
+      (sandbox._build_network_filter, "the BPF program: which system calls are refused"),
       (similarity.normalize, "(bonus) the same idea for code: strip names to compare structure"),
       (contests.phase, "(bonus) time windows for contests")]),
 ]
