@@ -36,7 +36,7 @@
           <label for="c-description">Description (Markdown, optional)</label>
           <textarea class="input textarea" id="c-description" name="description" rows="4" placeholder="Rules, allowed material, scoring…"></textarea>
         </div>
-        <div class="field field-wide">
+        <div class="field field-wide"{% if not exams_enabled %} hidden{% endif %}>
           <label class="check">
             <input type="checkbox" id="c-exam" name="exam_mode">
             <span><strong>Exam mode</strong> — students must stay in fullscreen; every time they leave the exam page

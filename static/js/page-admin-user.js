@@ -31,7 +31,7 @@ function render(d) {
       <div class="metric"><p class="label eyebrow">${icon("circle-check", { size: 14 })}Solved</p><p class="value">${d.totals.solved}</p></div>
       <div class="metric"><p class="label eyebrow">${icon("file-code", { size: 14 })}Problems tried</p><p class="value">${d.totals.tried}</p></div>
       <div class="metric"><p class="label eyebrow">${icon("list", { size: 14 })}Submissions</p><p class="value">${d.totals.submissions}</p></div>
-      <div class="metric"><p class="label eyebrow">${icon("alert", { size: 14 })}Exam exits</p><p class="value">${d.exam_events.filter((e) => e.kind !== "large_paste").length}</p></div>
+      ${document.body.dataset.exams === "1" ? `<div class="metric"><p class="label eyebrow">${icon("alert", { size: 14 })}Exam exits</p><p class="value">${d.exam_events.filter((e) => e.kind !== "large_paste").length}</p></div>` : ""}
     </div>
     <div class="two-col">
       <section class="card card-pad" aria-labelledby="v-title"><h2 id="v-title" class="card-title" style="margin-bottom: 12px">Verdicts</h2>

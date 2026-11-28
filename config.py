@@ -225,6 +225,13 @@ AUTH_TTL_S = 30 * 24 * 3600
 # Anyone may create an account (set JUDGE_ALLOW_SIGNUP=0 to close sign-up).
 # Admins are made with:  python3 tools/manage_users.py create-admin <name>
 ALLOW_SIGNUP = os.environ.get("JUDGE_ALLOW_SIGNUP", "1") == "1"
+# Exams. Off (0): the site is for practice. Students sign up themselves,
+# contests are ordinary practice contests, and the teacher tools that only
+# exams need are hidden: exam mode (fullscreen, exit log, lock) and creating
+# class accounts in bulk with a printed password sheet. Nothing is deleted:
+# exam settings already saved on a contest are kept and come back with 1.
+# The teacher can still give any student a new password from their page.
+EXAMS_ENABLED = os.environ.get("JUDGE_EXAMS", "0") == "1"
 
 # ----------------------------------------------------------------------------
 # About the project (shown in the footer of every page) - EDIT THESE

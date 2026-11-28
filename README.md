@@ -53,9 +53,14 @@ ended it.
   reference solution, then publish.
 - **Answer checking** per problem: exact, word by word, or real numbers with a tolerance (e.g. `1e-6`).
 - **Rejudge** one submission or every submission of a problem after fixing the tests.
-- Contests and **exam mode**: fullscreen, every exit (other tab, other program, leaving fullscreen) and every
-  large paste is recorded; after N exits the exam is locked on the server until the teacher unlocks it.
-- Class accounts in bulk (paste names or a CSV → printable password sheet), password reset, a page per student.
+- Contests with ICPC standings, password reset for any student, a page per student.
+- **Exams** (off by default, `JUDGE_EXAMS=1` turns them on):
+  - **Exam mode**: fullscreen; every exit (other tab, other program, leaving fullscreen) and every large paste
+    is recorded; after N exits the exam is locked on the server until the teacher unlocks it.
+  - **Class accounts in bulk**: paste names or a CSV and get a printable password sheet.
+
+  With exams off the site is for practice: students sign up themselves and contests are practice contests.
+  Exam settings already saved on a contest are kept, and come back when exams are turned on again.
 - **Similarity check** (MOSS-style winnowing over normalized tokens) with a side-by-side view of shared lines.
 - Verdict reactions: upload your own GIFs / short videos per verdict.
 - Backups of everything with one command.
@@ -188,7 +193,7 @@ All of these also run automatically on every push (GitHub Actions, badge at the 
 |---|---|
 | `docker compose run --rm judge python3 tools/run_verdict_tests.py --reference` | every verdict (infinite loop, fork bomb, memory hog, file-write bomb, segfault, division by zero…) and the reference solutions of all problems |
 | `docker compose run --rm judge python3 tools/test_concurrency.py` | worker pool, bounded queue, back-pressure, no lost or doubled submissions, no zombies |
-| `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 103 checks (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
+| `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 100 checks with exams off, 103 with `JUDGE_EXAMS=1` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
 | `docker compose exec judge python3 tools/stress.py --plain` | 20 mixed submissions at once, each with its expected verdict |
 
 `TESTING.md` is the manual checklist (100 numbered items) for everything in the user interface.
@@ -207,6 +212,7 @@ Set these as environment variables (e.g. in `docker-compose.yml`):
 | `JUDGE_PROBLEMS_DIR` | `./problems` | statements, tests and pictures |
 | `JUDGE_ALLOW_SIGNUP` | `1` | `0` = only the teacher creates accounts |
 | `JUDGE_COOKIE_SECURE` | `0` | `1` behind real HTTPS |
+| `JUDGE_EXAMS` | `0` | `1` turns on exam mode and class accounts in bulk; `0` is a practice site where students sign up themselves |
 | `JUDGE_TRUSTED_PROXIES` | `0` | `1` behind one reverse proxy (nginx, Caddy): read the client IP from `X-Forwarded-For`, so rate limits are per student, not shared by everyone |
 | `JUDGE_HOST` / `JUDGE_PORT` | `127.0.0.1` / `5000` | where the server listens |
 | `JUDGE_COURSE`, `JUDGE_INSTITUTION`, `JUDGE_TEAM`, `JUDGE_YEAR` | | footer text |

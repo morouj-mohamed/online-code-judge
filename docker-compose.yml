@@ -23,6 +23,9 @@ services:
       JUDGE_DB: /data/judge.sqlite3
       JUDGE_HOST: 0.0.0.0      # listen on every interface INSIDE the container
       JUDGE_PORT: "5000"
+      # 0 = practice site (students sign up themselves, no exam mode, no class
+      # accounts). 1 = exams on. Override for one run: JUDGE_EXAMS=1 docker compose up
+      JUDGE_EXAMS: "${JUDGE_EXAMS:-0}"
     ports:
       # Published on 127.0.0.1 only: the judge runs untrusted code, so it is
       # not offered to the rest of the network.

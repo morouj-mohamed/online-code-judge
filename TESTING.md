@@ -19,7 +19,7 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 ---
 
 ## 0) الاختبارات الأوتوماتيك (في CMD تاني)
-- [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `103/103 checks passed`
+- [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `100/100 checks passed` (الامتحانات مقفولة) أو `103/103` (مع `JUDGE_EXAMS=1`)
 - [ ] **0.2** `docker compose exec judge python3 tools/run_verdict_tests.py --reference` → `28/28 passed (isolation: full)`
 - [ ] **0.3** `docker compose exec judge python3 tools/test_concurrency.py` → `40/40 checks passed`
 - [ ] **0.4** `docker compose exec judge python3 tools/stress.py --plain` → كل الـ 20 submission أخدوا الـ verdict المتوقع
@@ -83,7 +83,15 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 - [ ] **4.13** صفحة أي submission (للمدرّس) → زرار **Rejudge** → الصفحة تتحكم تاني قدامك
 
 ## 5) المدرّس — الامتحانات
-- [ ] **5.1** New contest: بداية بعد دقيقة، مسألتين، **Exam mode** + Lock after 3 → Create → Publish
+> الامتحانات مقفولة افتراضياً (`JUDGE_EXAMS=0`: موقع تدريب). عشان تجرّب الجزء ده والبنود 6.1–6.3، شغّل السيرفر كده:
+> ```bat
+> set JUDGE_EXAMS=1
+> docker compose up --build
+> ```
+> وعشان ترجع لموقع التدريب: افتح CMD جديد (أو `set JUDGE_EXAMS=`) وشغّل `docker compose up` تاني.
+
+- [ ] **5.0** والامتحانات مقفولة: فورم الـ contest مفيهوش **Exam mode**، وصفحة Admin مفيهاش **Add students**، و`/admin/students` → "This page does not exist"
+- [ ] **5.1** (`JUDGE_EXAMS=1`) New contest: بداية بعد دقيقة، مسألتين، **Exam mode** + Lock after 3 → Create → Publish
 - [ ] **5.2** الطالب يشوف العدّاد **STARTS IN** والمسائل مخفية لحد البداية، وبعدها الصفحة تتحدّث لوحدها (**ENDS IN** + المسائل)
 - [ ] **5.3** الطالب من غير حساب يحاول Submit → "Log in to take part"
 - [ ] **5.4** مسألة جوه الامتحان → شاشة "Exam mode" → Start in fullscreen
@@ -99,7 +107,7 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 - [ ] **5.14** الطالب وهو جوه مسألة في الـ contest → توصله الرسالة كـ notification خلال 15 ثانية، وتفضل لحد ما يقفلها · refresh مش بيظهرها تاني
 
 ## 6) المدرّس — الطلبة
-- [ ] **6.1** Admin → **Add students** → الصق أسماء (سطر لكل اسم) أو ارفع CSV → Create → جدول فيه الباسوردات + Print / Download CSV
+- [ ] **6.1** (`JUDGE_EXAMS=1`) Admin → **Add students** → الصق أسماء (سطر لكل اسم) أو ارفع CSV → Create → جدول فيه الباسوردات + Print / Download CSV
 - [ ] **6.2** اسم مكرر أو إيميل في القايمة → يتعلّم عليه ومايتعملش
 - [ ] **6.3** الطالب يدخل بالباسورد اللي اتطبع
 - [ ] **6.4** Admin → اسم طالب → **Reset password** → باسورد جديد · القديم مابقاش شغال
@@ -107,7 +115,7 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 - [ ] **6.6** طالبين يبعتوا نفس الحل بأسماء متغيرات وتعليقات مختلفة → **Similarity check** → **100%** → Compare يعرض الكودين والسطور المتشابهة ملوّنة
 
 ## 7) OS Inspector
-- [ ] **7.1** Isolation: `chroot + uid drop + rlimits + process group` والـ 5 بنود عليها ✓
+- [ ] **7.1** Isolation: `chroot + uid drop + rlimits + process group` والـ 6 بنود عليها ✓ (منهم **no network (seccomp)**)
 - [ ] **7.2** ابعت حل → Worker يبقى **Busy** بالـ submission والـ PID، وبعدين **Idle** وعدد الـ jobs يزيد
 - [ ] **7.3** **Stress test** → الـ queue تتملي وتفضى، الـ 3 workers Busy، produced = consumed، العداد يزيد 20
 - [ ] **7.4** C `while(1){}` → الـ timeline: **killed by SIGXCPU (24)** + TLE
