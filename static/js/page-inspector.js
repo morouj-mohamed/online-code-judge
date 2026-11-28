@@ -111,7 +111,8 @@ function renderThroughput() {
   $(".js-tp-bars").innerHTML = buckets.map((n) => `<span style="--h:${(n / max) * 100}%" title="${n}"></span>`).join("");
 }
 
-$(".js-stress").addEventListener("click", async (event) => {
+// The stress button exists only for admins (it would slow down everyone's verdicts).
+$(".js-stress")?.addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.classList.add("is-busy");
   button.disabled = true;

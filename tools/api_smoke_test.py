@@ -227,6 +227,33 @@ def follow(client, sid, since):
     return events, (finals[-1] if finals else None)
 
 
+def stress_burst(client):
+    """The Inspector's stress test: 20 mixed submissions at once (admins only)."""
+    status, payload, _ = client.request("POST", "/api/inspector/stress")
+    check("POST /api/inspector/stress -> 202, 20 queued",
+          status == 202 and payload["submitted"] + payload["rejected"] == 20,
+          f"{payload.get('submitted')} queued, {payload.get('rejected')} rejected")
+    status2, payload2, _ = client.request("POST", "/api/inspector/stress")
+    check("a second burst right away -> 429", status2 == 429 and is_error(payload2, "rate_limited"))
+    max_queue, busy_seen = 0, 0
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        _, st, _ = client.request("GET", "/api/inspector/state")
+        max_queue = max(max_queue, st["queue"]["length"])
+        busy_seen = max(busy_seen, sum(w["state"] == "busy" for w in st["workers"]))
+        if st["outstanding"] == 0:
+            break
+        time.sleep(0.5)
+    check("the pool drained the burst", st["outstanding"] == 0,
+          f"max queue length {max_queue}, max busy workers {busy_seen}")
+    wrong = []
+    for item in payload["submissions"]:
+        _, row, _ = client.request("GET", f"/api/submissions/{item['id']}")
+        if row["status"] != item["expected"] or row["failed_test"] != item["expected_failed_test"]:
+            wrong.append(f"{item['program']}: {row['status']}")
+    check("every stress submission got its expected verdict", not wrong, "; ".join(wrong))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Smoke test for the judge API.")
     parser.add_argument("--base", default=os.environ.get("JUDGE_URL", "http://127.0.0.1:5000"))
@@ -419,31 +446,11 @@ def main():
           f"codes {codes[0]}x10 then {codes[10]}, Retry-After {retry_after}")
 
     # ------------------------------------------------------------ 9. stress
-    if not args.skip_stress:
-        print("[9] Stress: 20 submissions at once")
-        status, payload, _ = alice.request("POST", "/api/inspector/stress")
-        check("POST /api/inspector/stress -> 202, 20 queued",
-              status == 202 and payload["submitted"] + payload["rejected"] == 20,
-              f"{payload.get('submitted')} queued, {payload.get('rejected')} rejected")
-        status2, payload2, _ = alice.request("POST", "/api/inspector/stress")
-        check("a second burst right away -> 429", status2 == 429 and is_error(payload2, "rate_limited"))
-        max_queue, busy_seen = 0, 0
-        deadline = time.monotonic() + 180
-        while time.monotonic() < deadline:
-            _, st, _ = alice.request("GET", "/api/inspector/state")
-            max_queue = max(max_queue, st["queue"]["length"])
-            busy_seen = max(busy_seen, sum(w["state"] == "busy" for w in st["workers"]))
-            if st["outstanding"] == 0:
-                break
-            time.sleep(0.5)
-        check("the pool drained the burst", st["outstanding"] == 0,
-              f"max queue length {max_queue}, max busy workers {busy_seen}")
-        wrong = []
-        for item in payload["submissions"]:
-            _, row, _ = alice.request("GET", f"/api/submissions/{item['id']}")
-            if row["status"] != item["expected"] or row["failed_test"] != item["expected_failed_test"]:
-                wrong.append(f"{item['program']}: {row['status']}")
-        check("every stress submission got its expected verdict", not wrong, "; ".join(wrong))
+    # Only the teacher may start a stress test: 20 submissions with infinite
+    # loops would delay every student's verdict. The burst itself runs in [12].
+    print("[9] Stress test is admin-only")
+    status, payload, _ = alice.request("POST", "/api/inspector/stress")
+    check("POST /api/inspector/stress anonymous -> 401", status == 401 and is_error(payload, "login_required"))
 
     # ------------------------------------------------------------ 10. pages
     print("[10] HTML pages")
@@ -504,6 +511,8 @@ def main():
     status, payload, _ = dave.request("GET", "/api/admin/problems")
     status_anon, _, _ = Client(args.base).request("GET", "/api/admin/problems")
     check("admin API: normal user -> 403, anonymous -> 401", status == 403 and status_anon == 401)
+    status, payload, _ = dave.request("POST", "/api/inspector/stress")
+    check("stress test: normal user -> 403", status == 403 and is_error(payload, "admin_only"))
 
     # ------------------------------------------------------------ 12. admin
     print("[12] Admin: problems")
@@ -514,6 +523,9 @@ def main():
         admin = Client(args.base)
         status, _, _ = admin.request("POST", "/api/auth/login", body={"username": "smoke-admin", "password": admin_password})
         check("admin logs in", status == 200)
+        if not args.skip_stress:
+            print("[12a] Stress: 20 submissions at once (as the admin)")
+            stress_burst(admin)
         slug = "smoke-" + secrets.token_hex(3)
         draft = {"slug": slug, "index": "Z", "title": "Sum of Three", "difficulty": "Easy", "tags": ["math"],
                  "time_limit_ms": 1000, "memory_limit_mb": 256,

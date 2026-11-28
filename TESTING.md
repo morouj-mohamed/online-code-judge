@@ -19,7 +19,7 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 ---
 
 ## 0) الاختبارات الأوتوماتيك (في CMD تاني)
-- [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `100/100 checks passed` (الامتحانات مقفولة) أو `103/103` (مع `JUDGE_EXAMS=1`)
+- [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `102/102 checks passed` (الامتحانات مقفولة) أو `105/105` (مع `JUDGE_EXAMS=1`)
 - [ ] **0.2** `docker compose exec judge python3 tools/run_verdict_tests.py --reference` → `28/28 passed (isolation: full)`
 - [ ] **0.3** `docker compose exec judge python3 tools/test_concurrency.py` → `40/40 checks passed`
 - [ ] **0.4** `docker compose exec judge python3 tools/stress.py --plain` → كل الـ 20 submission أخدوا الـ verdict المتوقع
@@ -117,7 +117,8 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 ## 7) OS Inspector
 - [ ] **7.1** Isolation: `chroot + uid drop + rlimits + process group` والـ 6 بنود عليها ✓ (منهم **no network (seccomp)**)
 - [ ] **7.2** ابعت حل → Worker يبقى **Busy** بالـ submission والـ PID، وبعدين **Idle** وعدد الـ jobs يزيد
-- [ ] **7.3** **Stress test** → الـ queue تتملي وتفضى، الـ 3 workers Busy، produced = consumed، العداد يزيد 20
+- [ ] **7.3** (كأدمن) **Stress test** → الـ queue تتملي وتفضى، الـ 3 workers Busy، produced = consumed، العداد يزيد 20
+- [ ] **7.3b** من غير حساب أو كطالب عادي: زرار **Stress test** مش موجود، ومكانه جملة إن المدرّس بس اللي يقدر يشغّله
 - [ ] **7.4** C `while(1){}` → الـ timeline: **killed by SIGXCPU (24)** + TLE
 - [ ] **7.5** Python `import time; time.sleep(100)` → **watchdog** ثم **SIGKILL (9)** + TLE
 - [ ] **7.6** C segfault → **SIGSEGV (11)** · Python `raise SystemExit(3)` → **exited with code 3**
