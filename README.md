@@ -43,6 +43,8 @@ ended it.
 - Live result page: tests light up one by one over Server-Sent Events, time and memory measured by the kernel,
   the process lifecycle of the run, and a comic **reaction sticker** for the verdict (can be turned off).
 - Accounts (or anonymous use: what you solved comes with you when you sign up), change your own password.
+- **Forgot password by email** (when the server can send mail): an optional email on the account, a one-time
+  link valid 30 minutes. Without mail set up, the teacher gives a new password as before.
 - Contests with ICPC standings (penalty: minute of each first Accepted + 20 per rejected try), live
   **announcements** from the teacher.
 - Accessible: WCAG 2.2 AA colours and focus rings, keyboard-only use, screen-reader labels, reduced motion,
@@ -164,6 +166,11 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   1023 and used to stop all judging once about a thousand pages were open.
 - The Inspector's stress test (20 submissions with infinite loops and a fork bomb) is admin-only: anyone
   pressing it would otherwise delay every student's verdict.
+- **Password reset links:** only the SHA-256 of the token is stored; it works once, for 30 minutes, and a newer
+  link cancels older ones. It travels in the URL fragment (`#token=`), which browsers never send to a server, and
+  the link is built from `JUDGE_PUBLIC_URL`, never from the request's Host header. "Forgot password" gives the
+  same answer whether or not the account exists, and sends at most 3 emails an hour to one account. A reset
+  logs the account out everywhere. The email is shown only to its owner and the admins.
 - Passwords: salted scrypt hashes; login tokens stored as SHA-256; `HttpOnly` cookies; rate limits on login,
   submit and sample runs; Origin check on every state-changing request; strict Content-Security-Policy
   (`script-src 'self'`); uploads are type-checked from their bytes (no SVG/HTML).
@@ -203,7 +210,7 @@ All of these also run automatically on every push (GitHub Actions, badge at the 
 |---|---|
 | `docker compose run --rm judge python3 tools/run_verdict_tests.py --reference` | every verdict (infinite loop, fork bomb, memory hog, file-write bomb, segfault, division by zero…) and the reference solutions of all problems |
 | `docker compose run --rm judge python3 tools/test_concurrency.py` | worker pool, bounded queue, back-pressure, no lost or doubled submissions, no zombies, judging with more than 1024 descriptors open |
-| `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 102 checks with exams off, 105 with `JUDGE_EXAMS=1` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
+| `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 103 checks with exams off, 106 with `JUDGE_EXAMS=1`, 5 more with `JUDGE_SMTP_HOST=outbox` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
 | `docker compose exec judge python3 tools/stress.py --plain` | 20 mixed submissions at once, each with its expected verdict |
 | `docker compose exec judge python3 tools/test_streams.py` | the cap on open live streams: one address over its share gets 429, judging keeps working, every slot comes back (within the 15 s heartbeat) |
 
@@ -223,6 +230,7 @@ Set these as environment variables (e.g. in `docker-compose.yml`):
 | `JUDGE_PROBLEMS_DIR` | `./problems` | statements, tests and pictures |
 | `JUDGE_ALLOW_SIGNUP` | `1` | `0` = only the teacher creates accounts |
 | `JUDGE_COOKIE_SECURE` | `0` | `1` behind real HTTPS |
+| `JUDGE_SMTP_HOST` … | empty | "Forgot password" by email: the mail server, or `outbox` to write each email to `/data/outbox` instead of sending it. With `JUDGE_SMTP_PORT`, `JUDGE_SMTP_SECURITY`, `JUDGE_SMTP_USER`, `JUDGE_SMTP_PASSWORD`, `JUDGE_MAIL_FROM` and `JUDGE_PUBLIC_URL`; put them in a `.env` file (see `.env.example`), never in the repository |
 | `JUDGE_EXAMS` | `0` | `1` turns on exam mode and class accounts in bulk; `0` is a practice site where students sign up themselves |
 | `JUDGE_SSE_MAX_STREAMS` / `JUDGE_SSE_MAX_STREAMS_PER_IP` | `800` / `200` | how many live streams (one per open page) the server keeps open in total and per address; over the cap the page gets 429/503 and retries by itself |
 | `JUDGE_TRUSTED_PROXIES` | `0` | `1` behind one reverse proxy (nginx, Caddy): read the client IP from `X-Forwarded-For`, so rate limits are per student, not shared by everyone |

@@ -84,6 +84,20 @@ def validate_username(username):
     return username
 
 
+# Deliberately simple: something@something.tld, no spaces, no quotes or angle
+# brackets (it goes into a mail header). The real test is the mail arriving.
+EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
+
+
+def validate_email(email):
+    """An optional email: returns it lower-case, None for empty, or raises ValidationError."""
+    if email is None or (isinstance(email, str) and not email.strip()):
+        return None
+    if not isinstance(email, str) or len(email) > 254 or not EMAIL_RE.match(email.strip()):
+        raise ValidationError("Email: enter an address like name@example.com, or leave it empty.")
+    return email.strip().lower()
+
+
 def validate_password(password, username=""):
     if not isinstance(password, str) or not (PASSWORD_MIN <= len(password) <= PASSWORD_MAX):
         raise ValidationError(f"Password: {PASSWORD_MIN} to {PASSWORD_MAX} characters.")

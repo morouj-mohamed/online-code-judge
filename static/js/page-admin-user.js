@@ -15,7 +15,7 @@ const region = document.getElementById("user-region");
 
 function render(d) {
   document.querySelector(".js-subtitle").textContent =
-    `${d.user.is_admin ? "Admin" : "Student"} · joined ${relativeTime(d.user.created_at)}` +
+    `${d.user.is_admin ? "Admin" : "Student"}${d.user.email ? ` · ${d.user.email}` : ""} · joined ${relativeTime(d.user.created_at)}` +
     (d.user.last_login_at ? ` · last login ${relativeTime(d.user.last_login_at)}` : "");
   const total = d.totals.submissions || 1;
   const order = ["Accepted", "Wrong Answer", "Time Limit Exceeded", "Memory Limit Exceeded", "Runtime Error", "Compilation Error"];

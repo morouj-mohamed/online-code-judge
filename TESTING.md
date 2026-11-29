@@ -19,7 +19,7 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 ---
 
 ## 0) الاختبارات الأوتوماتيك (في CMD تاني)
-- [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `102/102 checks passed` (الامتحانات مقفولة) أو `105/105` (مع `JUDGE_EXAMS=1`)
+- [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `103/103 checks passed` (الامتحانات مقفولة) أو `106/106` (مع `JUDGE_EXAMS=1`)؛ ومع `JUDGE_SMTP_HOST=outbox` بيزيد 5
 - [ ] **0.2** `docker compose exec judge python3 tools/run_verdict_tests.py --reference` → `29/29 passed (isolation: full)` (أول compile بعد التشغيل بياخد ثانية زيادة: بيبني نسخة الـ compiler)
 - [ ] **0.3** `docker compose exec judge python3 tools/test_concurrency.py` → `41/41 checks passed`
 - [ ] **0.4** `docker compose exec judge python3 tools/stress.py --plain` → كل الـ 20 submission أخدوا الـ verdict المتوقع
@@ -67,6 +67,13 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 - [ ] **3.6** افتح نفس الحساب من متصفح تاني → نفس الـ submissions
 - [ ] **3.7** قائمة الاسم → **Change password**: باسورد حالي غلط → رسالة · الجديد مش زي التكرار → رسالة · صح → "Password changed"
 - [ ] **3.8** بعد تغيير الباسورد: المتصفح التاني اتعمله Log out، وده لسه داخل، والباسورد القديم مابقاش شغال
+- [ ] **3.9** Forgot password **من غير** إعداد إيميل: صفحة Log in مكتوب فيها "Ask your teacher for a new one"، ومفيش خانة إيميل في Sign up
+- [ ] **3.10** Forgot password **بالإيميل**: اعمل ملف `.env` فيه `JUDGE_SMTP_HOST=outbox` وشغّل `docker compose up` تاني →
+  Sign up بإيميل → Log out → **Forgot your password?** → اكتب الـ username → الإيميل بيتكتب كملف:
+  `docker compose exec judge sh -c "cat /data/outbox/*.eml"` → افتح الرابط اللي فيه → باسورد جديد → داخل
+  · نفس الرابط تاني مرة → "not valid anymore"
+- [ ] **3.11** (اختياري، إيميل حقيقي) Gmail: فعّل 2-Step Verification → App passwords → حط في `.env`:
+  `JUDGE_SMTP_HOST=smtp.gmail.com` و`JUDGE_SMTP_USER` و`JUDGE_SMTP_PASSWORD` (الـ app password) → جرّب 3.10 بإيميلك الحقيقي
 
 ## 4) المدرّس — المسائل
 - [ ] **4.1** Admin → New problem → العنوان يملأ الـ slug والحرف لوحده · الـ preview بيتحدّث وانت بتكتب

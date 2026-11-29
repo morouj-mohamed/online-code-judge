@@ -6,3 +6,5 @@ __pycache__/
 .venv/
 tls/
 reactions/
+# Local settings with secrets (SMTP password...): never commit
+.env

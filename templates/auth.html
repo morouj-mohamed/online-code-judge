@@ -27,6 +27,16 @@
         </div>
         {% if mode == 'signup' %}<p class="hint" id="password-hint">At least 8 characters. It is stored only as a salted scrypt hash.</p>{% endif %}
       </div>
+      {% if mode == 'signup' and email_reset_enabled %}
+      <div class="field">
+        <label for="email">Email <span class="subtle">(optional)</span></label>
+        <input class="input" id="email" name="email" type="email" maxlength="254" autocomplete="email" spellcheck="false" autocapitalize="off" aria-describedby="email-hint">
+        <p class="hint" id="email-hint">Only to reset your password if you forget it. Nobody else sees it, except the teachers.</p>
+      </div>
+      {% endif %}
+      {% if mode == 'login' %}
+      <p class="hint" style="margin-top: -8px">{% if email_reset_enabled %}<a href="/forgot-password">Forgot your password?</a>{% else %}Forgot your password? Ask your teacher for a new one.{% endif %}</p>
+      {% endif %}
       <button class="btn btn-primary btn-block js-submit" type="submit">
         <span class="btn-label-idle">{{ 'Log in' if mode == 'login' else 'Create account' }}</span>
         <span class="btn-label-busy">{{ 'Logging in…' if mode == 'login' else 'Creating…' }}</span>
