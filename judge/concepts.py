@@ -90,7 +90,7 @@ CONCEPTS = [
      "reports the level honestly.",
      [(sandbox._probe_isolation, "tries chroot, setuid and the seccomp filter in a throw-away child"),
       (sandbox._child_main, "chroot(), giving up root, then the seccomp filter"),
-      (sandbox._build_network_filter, "the BPF program: which system calls are refused"),
+      (sandbox._build_seccomp_filter, "the BPF program: no network, no ptrace/mount/namespaces/bpf..."),
       (sandbox._build_toolchain_cache, "the compiler's own jail: a read-only copy of gcc/g++ and their files"),
       (similarity.normalize, "(bonus) the same idea for code: strip names to compare structure"),
       (contests.phase, "(bonus) time windows for contests")]),

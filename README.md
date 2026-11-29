@@ -151,6 +151,17 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   and a wall-clock watchdog. A fork bomb hits `RLIMIT_NPROC`, the container's `pids_limit` and `killpg()`.
 - **No network:** a seccomp filter (installed with `PR_SET_NO_NEW_PRIVS`, so it needs no extra capability)
   makes `socket()` and `io_uring_setup()` fail with `EACCES`, and kills any call made through another ABI.
+- **No dangerous system calls:** the same filter refuses with `EPERM` `ptrace`, `process_vm_readv/writev`, the
+  mount family, `chroot`, `pivot_root`, `unshare`, `setns`, `bpf`, `perf_event_open`, `userfaultfd`, `keyctl`,
+  kexec, module loading, `reboot`, swap, `iopl`/`ioperm`, and `clone()` with any `CLONE_NEW*` namespace flag
+  (`clone3`, whose flags a filter cannot read, gets `ENOSYS`, and glibc falls back to `clone`). **Why, when
+  capabilities are dropped?** Most of these already fail without capabilities (and a chrooted process cannot
+  create a user namespace). But some need **no capability at all**: `ptrace` on your own children, `bpf`,
+  `perf_event_open`, `keyctl`. Those reach kernel code that has had real exploits. seccomp refuses them before
+  the kernel even reads their arguments. It is defence in depth plus a smaller attack surface.
+  `tests/seccomp_blocked.c` checks every call, and that `fork()` and threads still work. Without the filter,
+  `ptrace(PTRACE_TRACEME)` made the program *traced by the judge*, and its first signal crashed the judge's
+  `wait4()` handling. The wait loop now also kills a stopped child instead of failing.
   Without it a program could connect out and send the hidden tests away, or fetch a solution during an
   exam. `tests/network_blocked.c` and `.py` check it on every run of `run_verdict_tests.py`.
 - The Docker container drops **every** Linux capability and adds back only the seven the judge uses

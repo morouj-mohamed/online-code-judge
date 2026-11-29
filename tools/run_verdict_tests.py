@@ -50,12 +50,14 @@ VERDICT_CASES = [
     ("huge_output.c",       "c",      OLE, 1,    "SIGXFSZ"),   # stdout: Output Limit Exceeded
     ("huge_output.py",      "python", OLE, 1,    "EFBIG"),
     ("network_blocked.c",   "c",      A,   None, ""),
+    ("seccomp_blocked.c",   "c",      A,   None, ""),     # ptrace, mount, unshare, bpf... -> EPERM
     ("compile_error.cpp",   "cpp",    CE,  None, "undefined_function"),
     ("correct.py",          "python", A,   None, ""),
     ("infinite_loop.py",    "python", TLE, 1,    ""),
     ("memory_hog.py",       "python", MLE, 1,    ""),
     ("runtime_error.py",    "python", RE,  1,    "ZeroDivisionError"),
     ("network_blocked.py",  "python", A,   None, ""),
+    ("seccomp_threads.py",  "python", A,   None, ""),
 ]
 
 EXTENSIONS = {"cpp": "cpp", "python": "py"}
