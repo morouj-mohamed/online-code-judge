@@ -20,6 +20,7 @@ import argparse
 import os
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -103,7 +104,14 @@ def main():
     failures = []
 
     def record(name, language, problem, path, expected, expected_test, needle):
+        # One line per program WHILE it runs: the whole run takes a minute or
+        # more (infinite loops, compiles), and a silent screen looks frozen.
+        print(f"  [{len(rows) + 1:2}] {name} ({language}) ...", end=" ", flush=True)
+        started = time.monotonic()
         result, cleanup = run_case(path, language, problem)
+        ok_so_far = result["verdict"] == expected and not cleanup
+        print(f"{result['verdict']} in {time.monotonic() - started:.1f} s"
+              + ("" if ok_so_far else "   <-- not as expected"), flush=True)
         failed_test = result["failed_test"]
         good = (result["verdict"] == expected
                 and failed_test == expected_test
@@ -144,6 +152,7 @@ def main():
         return "| " + " | ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)) + " |"
 
     rule = "+-" + "-+-".join("-" * w for w in widths) + "-+"
+    print()
     print(rule)
     print(line(header))
     print(rule)
