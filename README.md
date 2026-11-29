@@ -79,7 +79,7 @@ the exact rlimits applied, the isolation level, a filterable event log, a stress
 | **Process groups & signals** | `setsid()` gives each run its own group; the watchdog sends `killpg(pgid, SIGKILL)` when the wall clock runs out **or when the whole group has used its CPU share** (summed from `/proc/<pid>/stat`: `RLIMIT_CPU` alone is per process, so a 32-process fork bomb used to burn 8.5 s of CPU and starve other students' programs — now 1.7 s); the kernel sends `SIGXCPU` at the CPU limit, `SIGSEGV`, `SIGFPE`, `SIGXFSZ`…; `WIFSIGNALED/WTERMSIG` turn them into verdicts | `_kill_group()`, `_group_cpu_s()`, `classify_run()` |
 | **Orphans** | the judge is a *subreaper* (`PR_SET_CHILD_SUBREAPER`), so grandchildren of a fork bomb come back to it and are reaped | `_become_subreaper()` |
 | **Resource limits** | `setrlimit()`: `RLIMIT_CPU`, `RLIMIT_AS` (applied last), `RLIMIT_FSIZE`, `RLIMIT_NOFILE`, `RLIMIT_NPROC`, `RLIMIT_CORE`; per-language multipliers | `_child_main()`, `config.effective_limits()` |
-| **Isolation** | `chroot()` into a per-run jail, then `setgroups/setresgid/setresuid` to an unprivileged uid (one per worker); a **seccomp** BPF filter makes `socket()` fail, so there is no network; probed at start-up and reported honestly | `_probe_isolation()`, `Sandbox._create_dirs()`, `_build_network_filter()` |
+| **Isolation** | `chroot()` into a per-run jail, then `setgroups/setresgid/setresuid` to an unprivileged uid (one per worker); a **seccomp** BPF filter makes `socket()` fail, so there is no network; the **compiler runs chrooted too**, in a read-only copy of the toolchain; probed at start-up and reported honestly | `_probe_isolation()`, `Sandbox._create_dirs()`, `_build_network_filter()`, `_build_toolchain_cache()` |
 | **Files & descriptors** | `dup2()` connects stdin/stdout/stderr to files; every other inherited descriptor is closed; the Python jail is built with hard links | `_close_inherited_fds()`, `_link_tree()` |
 | **IPC** | a close-on-exec pipe tells the parent each setup step and whether `execve()` succeeded (end-of-file = success); an event broker fans events out to every browser over SSE | `_child_main()` (`say()`), `judge/events.py` |
 | **Threads & synchronization** | a pool of worker threads consumes a **bounded buffer** built from two counting semaphores and a mutex (classic producer–consumer); a database compare-and-swap makes sure exactly one worker claims a submission | `judge/queue.py` → `BoundedQueue`, `judge/worker.py` → `WorkerPool`, `db.claim()` |
@@ -152,6 +152,10 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   exam. `tests/network_blocked.c` and `.py` check it on every run of `run_verdict_tests.py`.
 - The Docker container drops **every** Linux capability and adds back only the seven the judge uses
   (`SYS_CHROOT, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER`), with `no-new-privileges`.
+- **The compiler is jailed as well.** gcc/g++ run chrooted in a read-only copy of the toolchain (drivers, cc1,
+  as, ld, headers, static libraries; about 225 MB, built once in `/var/cache/judge-toolchain`), each compile in
+  its own private folder. Before, `#include "/app/problems/x/tests/5.in"` printed a hidden test in the
+  Compilation Error message, and the database could be read the same way. `run_verdict_tests.py` checks it.
 - Hidden tests never leave the server: messages are rewritten (`public_message()`) so neither the expected
   output nor the input (a program could copy stdin to stderr and crash) can leak.
 - **Open pages are capped:** every page keeps one live stream (a thread and a descriptor on the server). At most

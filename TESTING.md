@@ -20,7 +20,7 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 
 ## 0) الاختبارات الأوتوماتيك (في CMD تاني)
 - [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `102/102 checks passed` (الامتحانات مقفولة) أو `105/105` (مع `JUDGE_EXAMS=1`)
-- [ ] **0.2** `docker compose exec judge python3 tools/run_verdict_tests.py --reference` → `28/28 passed (isolation: full)`
+- [ ] **0.2** `docker compose exec judge python3 tools/run_verdict_tests.py --reference` → `29/29 passed (isolation: full)` (أول compile بعد التشغيل بياخد ثانية زيادة: بيبني نسخة الـ compiler)
 - [ ] **0.3** `docker compose exec judge python3 tools/test_concurrency.py` → `41/41 checks passed`
 - [ ] **0.4** `docker compose exec judge python3 tools/stress.py --plain` → كل الـ 20 submission أخدوا الـ verdict المتوقع
 - [ ] **0.5** `docker compose exec judge python3 tools/test_streams.py` → `9/9 checks passed`
