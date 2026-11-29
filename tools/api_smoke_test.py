@@ -43,7 +43,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBLEMS_DIR = os.path.join(ROOT, "problems")
 TESTS_DIR = os.path.join(ROOT, "tests")
 
-FINAL = {"Accepted", "Wrong Answer", "Time Limit Exceeded", "Memory Limit Exceeded",
+FINAL = {"Accepted", "Wrong Answer", "Time Limit Exceeded", "Memory Limit Exceeded", "Output Limit Exceeded",
          "Runtime Error", "Compilation Error", "Judge Error"}
 
 # Tries to leak: prints its hidden input as the "answer" (-> Wrong Answer, and

@@ -6,6 +6,7 @@ import { boot } from "./app.js";
 import { escapeHtml, formatMs } from "./format.js";
 import { icon } from "./icons.js";
 import { startJudgeStatus } from "./judge-status.js";
+import { startHeroPreview } from "./hero-preview.js";
 import { getStatuses, reconcileStatuses, STATUS_META } from "./store.js";
 
 boot();
@@ -179,3 +180,5 @@ async function load() {
 readUrl();
 load();
 startJudgeStatus(document.getElementById("judge-status"));
+
+startHeroPreview();

@@ -25,7 +25,7 @@ import config
 PENALTY_PER_REJECTION_MIN = 20
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 FINAL_REJECTED = {config.WRONG_ANSWER, config.TIME_LIMIT_EXCEEDED, config.MEMORY_LIMIT_EXCEEDED,
-                  config.RUNTIME_ERROR}
+                  config.OUTPUT_LIMIT_EXCEEDED, config.RUNTIME_ERROR}
 
 
 class ContestError(ValueError):

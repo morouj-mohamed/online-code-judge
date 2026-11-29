@@ -18,6 +18,8 @@ import { toast } from "./toast.js";
 
 const PREF = "ocj-reactions";            // localStorage: "off" = never show
 const CLOSE_AFTER_MS = 7000;
+// "Accepted" is good news, not something to read: it leaves on its own quickly.
+const ACCEPTED_CLOSE_AFTER_MS = 2000;
 const VIDEO_CLOSE_AFTER_MS = 15000;
 
 const KEYS = {
@@ -25,6 +27,7 @@ const KEYS = {
   "Wrong Answer": "wrong_answer",
   "Time Limit Exceeded": "time_limit",
   "Memory Limit Exceeded": "memory_limit",
+  "Output Limit Exceeded": "output_limit",
   "Runtime Error": "runtime_error",
   "Compilation Error": "compilation_error",
 };
@@ -111,7 +114,8 @@ export async function showReaction(verdict, { examMode = false, preview } = {}) 
   current = card;
 
   // Auto-close, paused while the user hovers or focuses the card.
-  const total = custom?.kind === "video" ? VIDEO_CLOSE_AFTER_MS : CLOSE_AFTER_MS;
+  const total = custom?.kind === "video" ? VIDEO_CLOSE_AFTER_MS
+    : verdict === "Accepted" ? ACCEPTED_CLOSE_AFTER_MS : CLOSE_AFTER_MS;
   let left = total;
   let started = performance.now();
   let timer = setTimeout(() => close(card), left);

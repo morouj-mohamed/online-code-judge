@@ -49,9 +49,12 @@ function renderIsolation(iso) {
     ["chroot jail", iso.chroot, "the program sees only the jail folder as '/'"],
     [`uid drop (uid ${iso.sandbox_uid_base}+worker)`, iso.drop_privileges, "runs without root, one uid per worker"],
     ["no network (seccomp)", iso.no_network, "socket() fails with EACCES: hidden tests cannot be sent anywhere"],
+    ["no dangerous syscalls (seccomp)", iso.no_network, "ptrace, mount, unshare, bpf, kexec, modules… fail with EPERM; fork and threads still work"],
     ["resource limits (setrlimit)", true, "CPU, memory, processes, file size, open files"],
     ["own process group (setsid)", true, "killpg() stops the program and all its children"],
     ["wall-clock watchdog", true, "SIGKILL for programs that sleep or block"],
+    ["per-run cgroup (memory.max, pids.max)", iso.cgroup_v2,
+      iso.cgroup_v2 ? iso.cgroup_v2_reason : `not used: ${iso.cgroup_v2_reason}; RLIMIT_AS and RLIMIT_NPROC limit each run instead`],
   ];
   $(".js-isolation-detail").innerHTML = `<p class="iso-level">${icon("shield", { size: 18 })}<strong>${escapeHtml(label)}</strong></p>
     <ul class="iso-list">${items.map(([name, on, why]) => `<li data-on="${on}">

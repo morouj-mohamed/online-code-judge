@@ -251,31 +251,81 @@ _BPF_JGE_K = 0x35        # if A >= k jump jt else jump jf
 _BPF_RET_K = 0x06        # return k
 
 # machine -> (AUDIT_ARCH_*, syscall numbers to refuse, refuse x32 numbers?)
-_SECCOMP_ARCHES = {
-    "x86_64": (0xC000003E, {"socket": 41, "io_uring_setup": 425}, True),
-    "aarch64": (0xC00000B7, {"socket": 198, "io_uring_setup": 425}, False),
+# Two groups of system calls are refused:
+#  * the NETWORK (EACCES): socket(), and io_uring_setup() which can create
+#    sockets without calling socket();
+#  * DANGEROUS ones (EPERM) that a sandboxed program never needs. Most of them
+#    already fail without capabilities (mount, chroot, kexec, modules, reboot,
+#    swap need CAP_SYS_ADMIN/CAP_SYS_BOOT/...; a new user namespace is refused
+#    to a chrooted process). seccomp refuses them BEFORE the kernel even looks
+#    at the arguments: a second layer, and a smaller kernel attack surface.
+#    Some need no capability at all and have been used in real kernel
+#    exploits: ptrace (on your own children), bpf, userfaultfd,
+#    perf_event_open, keyctl. Those are the reason this list exists.
+#  * clone() with any CLONE_NEW* namespace flag (EPERM); plain fork() and
+#    threads still work. clone3() passes its flags in memory that a seccomp
+#    filter cannot read, so it answers ENOSYS: glibc then falls back to
+#    clone(), whose flags the filter CAN check.
+_DANGEROUS = ("ptrace", "process_vm_readv", "process_vm_writev",          # inspect other processes
+              "mount", "umount2", "pivot_root", "chroot", "mount_setattr",  # file systems
+              "open_tree", "move_mount", "fsopen", "fsconfig", "fsmount", "fspick",
+              "unshare", "setns",                                          # namespaces
+              "bpf", "perf_event_open", "userfaultfd",                     # kernel attack surface
+              "keyctl", "add_key", "request_key",
+              "kexec_load", "kexec_file_load", "init_module", "finit_module", "delete_module",
+              "reboot", "swapon", "swapoff", "acct", "quotactl", "open_by_handle_at",
+              "iopl", "ioperm")                                            # direct hardware I/O (x86)
+# Numbers from the kernel headers: asm/unistd_64.h (x86_64), asm-generic/unistd.h (aarch64).
+_SYSCALLS = {
+    "x86_64": {"socket": 41, "io_uring_setup": 425, "clone": 56, "clone3": 435,
+               "ptrace": 101, "process_vm_readv": 310, "process_vm_writev": 311, "mount": 165,
+               "umount2": 166, "pivot_root": 155, "chroot": 161, "mount_setattr": 442, "open_tree": 428,
+               "move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432, "fspick": 433,
+               "unshare": 272, "setns": 308, "bpf": 321, "perf_event_open": 298, "userfaultfd": 323,
+               "keyctl": 250, "add_key": 248, "request_key": 249, "kexec_load": 246,
+               "kexec_file_load": 320, "init_module": 175, "finit_module": 313, "delete_module": 176,
+               "reboot": 169, "swapon": 167, "swapoff": 168, "acct": 163, "quotactl": 179,
+               "open_by_handle_at": 304, "iopl": 172, "ioperm": 173},
+    "aarch64": {"socket": 198, "io_uring_setup": 425, "clone": 220, "clone3": 435,
+                "ptrace": 117, "process_vm_readv": 270, "process_vm_writev": 271, "mount": 40,
+                "umount2": 39, "pivot_root": 41, "chroot": 51, "mount_setattr": 442, "open_tree": 428,
+                "move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432, "fspick": 433,
+                "unshare": 97, "setns": 268, "bpf": 280, "perf_event_open": 241, "userfaultfd": 282,
+                "keyctl": 219, "add_key": 217, "request_key": 218, "kexec_load": 104,
+                "kexec_file_load": 294, "init_module": 105, "finit_module": 273, "delete_module": 106,
+                "reboot": 142, "swapon": 224, "swapoff": 225, "acct": 89, "quotactl": 60,
+                "open_by_handle_at": 265},
 }
+_SECCOMP_ARCHES = {"x86_64": (0xC000003E, True), "aarch64": (0xC00000B7, False)}   # AUDIT_ARCH, x32 check
+# CLONE_NEWNS | NEWCGROUP | NEWUTS | NEWIPC | NEWUSER | NEWPID | NEWNET
+_CLONE_NEW_FLAGS = 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
+_BPF_JSET_K = 0x45       # if A & k jump jt else jump jf
 
 
 class _SockFprog(ctypes.Structure):
     _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
 
 
-def _build_network_filter():
+def _build_seccomp_filter():
     """Return (filter buffer, sock_fprog) for this machine, or None if unsupported."""
-    spec = _SECCOMP_ARCHES.get(platform.machine())
-    if spec is None or not sys.platform.startswith("linux"):
+    machine = platform.machine()
+    if machine not in _SECCOMP_ARCHES or not sys.platform.startswith("linux"):
         return None
-    arch, numbers, deny_x32 = spec
-    deny = _SECCOMP_RET_ERRNO | errno.EACCES
-    body = []   # (code, k, jump-to-label-if-true, jump-to-label-if-false)
+    arch, deny_x32 = _SECCOMP_ARCHES[machine]
+    nr = _SYSCALLS[machine]
+    body = []   # (code, k, label if true, label if false)
     if deny_x32:
-        body.append((_BPF_JGE_K, 0x40000000, "deny", None))
-    for nr in numbers.values():
-        body.append((_BPF_JEQ_K, nr, "deny", None))
-    # Layout: 0 load arch, 1 check arch, 2 load nr, body..., allow, deny, kill
+        body.append((_BPF_JGE_K, 0x40000000, "eacces", None))
+    for name in ("socket", "io_uring_setup"):
+        body.append((_BPF_JEQ_K, nr[name], "eacces", None))
+    for name in _DANGEROUS:
+        if name in nr:
+            body.append((_BPF_JEQ_K, nr[name], "eperm", None))
+    body.append((_BPF_JEQ_K, nr["clone3"], "enosys", None))
+    body.append((_BPF_JEQ_K, nr["clone"], "clone", None))
+    # Layout: 0 load arch, 1 check arch, 2 load nr, body..., then:
     n = 3 + len(body)
-    labels = {"allow": n, "deny": n + 1, "kill": n + 2}
+    labels = {"allow": n, "eacces": n + 1, "eperm": n + 2, "enosys": n + 3, "kill": n + 4, "clone": n + 5}
     prog = [(_BPF_LD_W_ABS, 0, 0, 4),
             (_BPF_JEQ_K, 0, labels["kill"] - 2, arch),
             (_BPF_LD_W_ABS, 0, 0, 0)]
@@ -283,16 +333,27 @@ def _build_network_filter():
         to = lambda label: 0 if label is None else labels[label] - (i + 1)   # noqa: E731
         prog.append((code, to(jt), to(jf), k))
     prog += [(_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW),
-             (_BPF_RET_K, 0, 0, deny),
-             (_BPF_RET_K, 0, 0, _SECCOMP_RET_KILL_PROCESS)]
+             (_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO | errno.EACCES),
+             (_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO | errno.EPERM),
+             (_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO | errno.ENOSYS),
+             (_BPF_RET_K, 0, 0, _SECCOMP_RET_KILL_PROCESS),
+             # clone: A = low 32 bits of args[0] (the flags; offset 16, little-endian)
+             (_BPF_LD_W_ABS, 0, 0, 16),
+             (_BPF_JSET_K, 0, 1, _CLONE_NEW_FLAGS),       # any CLONE_NEW* -> next: EPERM
+             (_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO | errno.EPERM),
+             (_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW)]
+    assert all(jt < 256 and jf < 256 for _c, jt, jf, _k in prog)
     raw = b"".join(struct.pack("=HBBI", code, jt, jf, k) for code, jt, jf, k in prog)
     buf = ctypes.create_string_buffer(raw, len(raw))
     return buf, _SockFprog(len(prog), ctypes.addressof(buf))
 
 
+_build_network_filter = _build_seccomp_filter   # old name, kept for the docs and concepts
+
+
 # Built ONCE here, before any fork(): the child only has to make two prctl()
 # calls and allocates nothing (it may already be under tight limits).
-_NETWORK_FILTER = _build_network_filter()
+_NETWORK_FILTER = _build_seccomp_filter()
 _LIBC = ctypes.CDLL(None, use_errno=True)
 
 
@@ -310,8 +371,10 @@ def _install_network_filter():
 
 def _probe_network_filter():
     """
-    Install the filter in a throw-away child and check that socket() really
-    fails with EACCES (and that ordinary system calls still work).
+    Install the filter in a throw-away child and check what it promises:
+    socket() fails with EACCES; ptrace() and unshare(CLONE_NEWUSER) fail with
+    EPERM; and ordinary work still works: fork() and a thread (glibc tries
+    clone3 first, gets ENOSYS, and falls back to clone without CLONE_NEW*).
     """
     if _NETWORK_FILTER is None:
         return False
@@ -321,11 +384,27 @@ def _probe_network_filter():
         code = 1
         try:
             _install_network_filter()
-            os.getpid()
+            ok = True
             try:
                 socket.socket(socket.AF_INET, socket.SOCK_STREAM).close()
+                ok = False
             except PermissionError:
-                code = 0
+                pass
+            for call, args in ((_LIBC.ptrace, (0, 0, 0, 0)), (_LIBC.unshare, (0x10000000,))):
+                ctypes.set_errno(0)
+                if call(*args) != -1 or ctypes.get_errno() != errno.EPERM:
+                    ok = False
+            child = os.fork()                       # plain fork() must still work
+            if child == 0:
+                os._exit(0)
+            _, st = os.waitpid(child, 0)
+            ok = ok and os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0
+            box = []
+            t = threading.Thread(target=box.append, args=(1,))   # threads must still work
+            t.start()
+            t.join(5)
+            ok = ok and box == [1]
+            code = 0 if ok else 1
         except BaseException:
             pass
         os._exit(code)
@@ -674,6 +753,35 @@ def _link_tree(cache, root):
 
 
 # ============================================================================
+# cgroup v2: only probed and reported, not used (see README "Known limitations")
+# ============================================================================
+def probe_cgroup_v2():
+    """
+    Could the judge put each run in its own cgroup (memory.max, pids.max)?
+    Returns (available, reason). In an unprivileged Docker container the answer
+    is no: /sys/fs/cgroup is mounted read-only, and making it writable needs
+    `privileged: true`, which would give back every capability we drop.
+    """
+    root = "/sys/fs/cgroup"
+    if not os.path.exists(os.path.join(root, "cgroup.controllers")):
+        return False, "no cgroup v2 hierarchy at /sys/fs/cgroup (cgroup v1 or none)"
+    try:
+        with open("/proc/self/cgroup") as f:
+            mine = next((line.split("::", 1)[1].strip() for line in f if line.startswith("0::")), "/")
+    except OSError:
+        mine = "/"
+    here = os.path.join(root, mine.lstrip("/"))
+    with open(os.path.join(root, "cgroup.controllers")) as f:
+        controllers = f.read().split()
+    missing = [c for c in ("memory", "pids") if c not in controllers]
+    if missing:
+        return False, f"cgroup v2 without the {', '.join(missing)} controller"
+    if not os.access(here, os.W_OK):
+        return False, "cgroup v2 is read-only here (normal for an unprivileged container)"
+    return True, f"cgroup v2 writable at {here} (memory and pids controllers present)"
+
+
+# ============================================================================
 # The compiler's own jail: a read-only copy of the C/C++ toolchain
 # ============================================================================
 # The compiler reads untrusted text, and the preprocessor opens any file it is
@@ -934,7 +1042,7 @@ def _child_main(err_w, argv, env, stdio_fds, limits, chroot_dir, cwd, creds, no_
         if no_network:
             step = "seccomp"
             _install_network_filter()
-            say("network_blocked", note="seccomp: socket() and io_uring_setup() now fail with EACCES")
+            say("network_blocked", note="seccomp: no network (socket -> EACCES); ptrace, mount, unshare, bpf, kexec, modules... -> EPERM; clone with CLONE_NEW* -> EPERM")
 
         # --- 8. address-space limit, applied LAST ----------------------------
         # RLIMIT_AS caps the total virtual memory. The child is still a copy of
@@ -1123,6 +1231,16 @@ def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
         # wait4() reaps the zombie (the kernel frees its process-table slot) and
         # returns the exit status plus the resource usage of the child.
         _, status, usage = os.wait4(pid, 0)
+        # A child that made itself traced (ptrace(PTRACE_TRACEME); the seccomp
+        # filter refuses that, but it may be unavailable) reports "stopped"
+        # here instead of ending. Kill it and wait again until it really ends.
+        while os.WIFSTOPPED(status):
+            _kill_group(pid)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            _, status, usage = os.wait4(pid, 0)
         reaped = True
 
         exited = os.WIFEXITED(status)
@@ -1212,7 +1330,7 @@ def _memory_exhausted(result, mem_kb, eff, as_limit_kb, stderr_head):
     return False, ""
 
 
-def classify_run(result, eff, as_limit_kb, mem_kb, stderr_head):
+def classify_run(result, eff, as_limit_kb, mem_kb, stderr_head, output_bytes=0):
     """
     Turn the raw facts about a finished run into (verdict, message).
     Returns (None, "") when the program ran fine and only its output remains
@@ -1226,6 +1344,18 @@ def classify_run(result, eff, as_limit_kb, mem_kb, stderr_head):
         if result["exec_errno"] == errno.ENOMEM:
             return config.MEMORY_LIMIT_EXCEEDED, "program could not be loaded: its static memory exceeds the limit"
         raise SandboxError(f"execve failed: {os.strerror(result['exec_errno'])}")
+
+    # 0b. Output Limit Exceeded. stdout and stderr are files, so RLIMIT_FSIZE
+    #     stops them at OUTPUT_LIMIT_MB: the write that would pass it fails,
+    #     with SIGXFSZ (default: the program dies) or, if the program ignores
+    #     that signal (Python does), with errno EFBIG. Either way the file is
+    #     now full, which is what we check, before anything else: a program
+    #     that floods its output and then crashes or loops is OLE first.
+    limit = config.OUTPUT_LIMIT_MB * 1024 * 1024
+    if output_bytes >= limit:
+        how = "SIGXFSZ" if result["signal"] == signal.SIGXFSZ else "the write failed with EFBIG"
+        return (config.OUTPUT_LIMIT_EXCEEDED,
+                f"printed {config.OUTPUT_LIMIT_MB} MB, the output limit; RLIMIT_FSIZE stopped it ({how})")
 
     # 1. The watchdog had to kill it: the whole group used too much CPU
     #    (e.g. a fork bomb: many processes, each under its own RLIMIT_CPU) ...
@@ -1543,7 +1673,8 @@ class Sandbox:
         with open(stdout_path, "rb") as f:
             stdout_head = f.read(STDOUT_HEAD_BYTES)
         mem_kb, mem_source = _measured_memory(result, floor_kb)
-        verdict, message = classify_run(result, self.eff, as_limit_kb, mem_kb, stderr_head)
+        output_bytes = max(os.path.getsize(stdout_path), os.path.getsize(stderr_path))
+        verdict, message = classify_run(result, self.eff, as_limit_kb, mem_kb, stderr_head, output_bytes)
         if verdict is None:
             comparison = compare_outputs(expected_path, stdout_path, checker)
             if comparison["equal"]:

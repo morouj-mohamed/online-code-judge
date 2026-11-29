@@ -15,6 +15,7 @@ export const VERDICTS = {
   "Wrong Answer": { key: "wa", label: "Wrong Answer", short: "WA", icon: "circle-x" },
   "Time Limit Exceeded": { key: "tle", label: "Time Limit Exceeded", short: "TLE", icon: "clock" },
   "Memory Limit Exceeded": { key: "mle", label: "Memory Limit Exceeded", short: "MLE", icon: "memory" },
+  "Output Limit Exceeded": { key: "ole", label: "Output Limit Exceeded", short: "OLE", icon: "file-code" },
   "Runtime Error": { key: "re", label: "Runtime Error", short: "RE", icon: "alert" },
   "Compilation Error": { key: "ce", label: "Compilation Error", short: "CE", icon: "braces" },
   "Judge Error": { key: "error", label: "Judge Error", short: "JE", icon: "alert-octagon" },
@@ -23,7 +24,7 @@ export const VERDICTS = {
 };
 
 export const FINAL = new Set(["Accepted", "Wrong Answer", "Time Limit Exceeded",
-  "Memory Limit Exceeded", "Runtime Error", "Compilation Error", "Judge Error"]);
+  "Memory Limit Exceeded", "Output Limit Exceeded", "Runtime Error", "Compilation Error", "Judge Error"]);
 
 export function verdictInfo(status) {
   return VERDICTS[status] || { key: "pending", label: status || "Unknown", short: "?", icon: "info" };

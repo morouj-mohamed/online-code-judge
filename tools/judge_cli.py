@@ -27,6 +27,7 @@ COLORS = {
     config.WRONG_ANSWER: "31",           # red
     config.TIME_LIMIT_EXCEEDED: "33",    # yellow
     config.MEMORY_LIMIT_EXCEEDED: "35",  # magenta
+    config.OUTPUT_LIMIT_EXCEEDED: "36",  # cyan
     config.RUNTIME_ERROR: "31",
     config.COMPILATION_ERROR: "36",      # cyan
 }

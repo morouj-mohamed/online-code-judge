@@ -139,6 +139,7 @@ flowchart LR
 | **Wrong Answer** | the output differs (the message says the first differing line; hidden test data is never shown) |
 | **Time Limit Exceeded** | CPU time over the limit (`SIGXCPU`, or the measured time), or the wall-clock watchdog fired (`SIGKILL`) |
 | **Memory Limit Exceeded** | the program ran out of address space (`RLIMIT_AS`) or its peak memory passed the limit |
+| **Output Limit Exceeded** | stdout (or stderr) reached 16 MB: they are files, so `RLIMIT_FSIZE` stops the write that would pass it (`SIGXFSZ`, or `EFBIG` when the program ignores that signal, as Python does). A file the program creates itself and fills is still a Runtime Error |
 | **Runtime Error** | killed by a signal (`SIGSEGV`, `SIGFPE`, `SIGABRT`…) or a non-zero exit code |
 | **Compilation Error** | the compiler failed; its output is shown |
 
@@ -150,6 +151,17 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   and a wall-clock watchdog. A fork bomb hits `RLIMIT_NPROC`, the container's `pids_limit` and `killpg()`.
 - **No network:** a seccomp filter (installed with `PR_SET_NO_NEW_PRIVS`, so it needs no extra capability)
   makes `socket()` and `io_uring_setup()` fail with `EACCES`, and kills any call made through another ABI.
+- **No dangerous system calls:** the same filter refuses with `EPERM` `ptrace`, `process_vm_readv/writev`, the
+  mount family, `chroot`, `pivot_root`, `unshare`, `setns`, `bpf`, `perf_event_open`, `userfaultfd`, `keyctl`,
+  kexec, module loading, `reboot`, swap, `iopl`/`ioperm`, and `clone()` with any `CLONE_NEW*` namespace flag
+  (`clone3`, whose flags a filter cannot read, gets `ENOSYS`, and glibc falls back to `clone`). **Why, when
+  capabilities are dropped?** Most of these already fail without capabilities (and a chrooted process cannot
+  create a user namespace). But some need **no capability at all**: `ptrace` on your own children, `bpf`,
+  `perf_event_open`, `keyctl`. Those reach kernel code that has had real exploits. seccomp refuses them before
+  the kernel even reads their arguments. It is defence in depth plus a smaller attack surface.
+  `tests/seccomp_blocked.c` checks every call, and that `fork()` and threads still work. Without the filter,
+  `ptrace(PTRACE_TRACEME)` made the program *traced by the judge*, and its first signal crashed the judge's
+  `wait4()` handling. The wait loop now also kills a stopped child instead of failing.
   Without it a program could connect out and send the hidden tests away, or fetch a solution during an
   exam. `tests/network_blocked.c` and `.py` check it on every run of `run_verdict_tests.py`.
 - The Docker container drops **every** Linux capability and adds back only the seven the judge uses
@@ -174,6 +186,34 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
 - Passwords: salted scrypt hashes; login tokens stored as SHA-256; `HttpOnly` cookies; rate limits on login,
   submit and sample runs; Origin check on every state-changing request; strict Content-Security-Policy
   (`script-src 'self'`); uploads are type-checked from their bytes (no SVG/HTML).
+
+## Known limitations
+
+### Memory: `RLIMIT_AS` instead of a cgroup
+Each run is limited with `setrlimit(RLIMIT_AS)`, not with a cgroup. The two measure different things:
+
+| | `RLIMIT_AS` (used here) | cgroup v2 `memory.max` (not used) |
+|---|---|---|
+| What it counts | **virtual** address space: everything mapped, even if never touched | memory **really used** (resident pages and page cache) |
+| Scope | **one process**; each child of a `fork()` gets its own full budget | the **whole group**: the program and everything it starts |
+| When it is hit | `malloc()`/`mmap()` fail (`NULL`, `ENOMEM`, `std::bad_alloc`) | the kernel's OOM killer kills a process in the group |
+| Side effects | runtimes that reserve big address ranges need more (Python gets 2×; Java or Go would hardly start) | none of these |
+| Processes | `RLIMIT_NPROC` counts **every** process of the uid | `pids.max` counts the tasks **in the group** |
+
+**Why it is not used:** a program cannot create a cgroup unless `/sys/fs/cgroup` is writable. Docker mounts it **read-only** in
+an unprivileged container, and making it writable needs `privileged: true`. That would give back every capability the
+container drops, which is a far worse trade. The Inspector reports this honestly ("per-run cgroup: not used", from
+`probe_cgroup_v2()`).
+
+**What covers the gap:**
+- **Fork bombs:** `RLIMIT_NPROC` (32), with one uid **per worker** so the counts never mix; the watchdog adds up the CPU of
+  the whole process group; `killpg()` ends it.
+- **Real memory use:** measured from `/proc/<pid>/status` (`VmHWM`) and compared with the limit.
+- **Docker's own cgroup for the whole container:** `mem_limit: 2g` and `pids_limit: 2048` in `docker-compose.yml`. They
+  protect the machine, but not one student from another.
+
+On a Linux server where the judge runs directly as root, per-run cgroups would be the next step: one cgroup per run, with
+`memory.max` and `pids.max` written before the child `execve()`s.
 
 ## Run it
 

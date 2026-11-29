@@ -17,7 +17,7 @@ Status model (the only legal moves):
         Pending --claim()--> Running --finish()--> <final verdict>
 
     final verdict = Accepted | Wrong Answer | Time Limit Exceeded |
-                    Memory Limit Exceeded | Runtime Error | Compilation Error
+                    Memory Limit Exceeded | Output Limit Exceeded | Runtime Error | Compilation Error
                     (or "Judge Error" if the judge itself crashed)
 
     The failing test number is stored in submissions.failed_test.
@@ -42,7 +42,7 @@ import config
 
 FINAL_STATUSES = frozenset({
     config.ACCEPTED, config.WRONG_ANSWER, config.TIME_LIMIT_EXCEEDED,
-    config.MEMORY_LIMIT_EXCEEDED, config.RUNTIME_ERROR, config.COMPILATION_ERROR,
+    config.MEMORY_LIMIT_EXCEEDED, config.OUTPUT_LIMIT_EXCEEDED, config.RUNTIME_ERROR, config.COMPILATION_ERROR,
     config.JUDGE_ERROR,
 })
 
