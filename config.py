@@ -186,9 +186,15 @@ MAX_REQUEST_BYTES = MAX_CODE_BYTES + 16 * 1024  # whole JSON body (code + JSON o
 # submissions "belong" to a browser, and it is the key for the rate limit.
 SESSION_COOKIE = "ocj_session"
 SESSION_COOKIE_MAX_AGE_S = 365 * 24 * 3600
-# Send the cookie only over HTTPS. Off by default because the dev server is
-# plain HTTP; turn it on behind an HTTPS proxy.
-SESSION_COOKIE_SECURE = os.environ.get("JUDGE_COOKIE_SECURE", "0") == "1"
+# The "Secure" flag on the cookies (the browser then sends them over HTTPS only).
+#   auto (default): Secure on every request that arrived over HTTPS (the
+#        built-in TLS, or a proxy's X-Forwarded-Proto with JUDGE_TRUSTED_PROXIES);
+#   1: always; 0: never.
+COOKIE_SECURE_MODE = os.environ.get("JUDGE_COOKIE_SECURE", "auto").strip().lower()
+SESSION_COOKIE_SECURE = COOKIE_SECURE_MODE == "1"   # kept for older code paths
+# HSTS: over HTTPS, tell the browser to use only HTTPS for this site for this
+# many seconds (180 days). Never sent for localhost or an IP address. 0 = off.
+HSTS_MAX_AGE_S = int(os.environ.get("JUDGE_HSTS_MAX_AGE", str(180 * 24 * 3600)))
 # How many reverse proxies (nginx, Caddy...) sit in front of the judge. Behind
 # one, every request comes from the proxy's address, so the per-IP rate limit
 # would treat the whole class as ONE client. With 1, the client address, the

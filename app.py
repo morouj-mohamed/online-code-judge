@@ -760,15 +760,34 @@ def create_app(service=None):
                 "about": {"course": config.COURSE_NAME, "institution": config.INSTITUTION,
                           "team": config.TEAM, "year": config.PROJECT_YEAR, "repo": config.REPOSITORY_URL}}
 
+    def cookie_secure():
+        if config.COOKIE_SECURE_MODE == "1":
+            return True
+        if config.COOKIE_SECURE_MODE == "0":
+            return False
+        # request.is_secure is True for the built-in TLS and, with ProxyFix
+        # (JUDGE_TRUSTED_PROXIES), for X-Forwarded-Proto: https.
+        return request.is_secure
+
+    def local_host():
+        host = (request.host or "").rsplit(":", 1)[0].strip("[]").lower()
+        return host in ("localhost", "") or host.endswith(".localhost") or re.fullmatch(r"[\d.]+|[0-9a-f:]+", host)
+
     @app.after_request
     def finish_response(response):
+        secure = cookie_secure()
         if g.get("new_session"):
             response.set_cookie(config.SESSION_COOKIE, g.session_id,
                                 max_age=config.SESSION_COOKIE_MAX_AGE_S, httponly=True,
-                                samesite="Lax", secure=config.SESSION_COOKIE_SECURE)
+                                samesite="Lax", secure=secure)
         if g.get("set_auth_token"):
             response.set_cookie(config.AUTH_COOKIE, g.set_auth_token, max_age=config.AUTH_TTL_S,
-                                httponly=True, samesite="Lax", secure=config.SESSION_COOKIE_SECURE)
+                                httponly=True, samesite="Lax", secure=secure)
+        if request.is_secure and config.HSTS_MAX_AGE_S > 0 and not local_host():
+            # HSTS: from now on the browser itself turns http:// into https:// for
+            # this site, so a man-in-the-middle cannot downgrade the connection
+            # and read the cookies. Not for localhost or IP addresses.
+            response.headers["Strict-Transport-Security"] = f"max-age={config.HSTS_MAX_AGE_S}"
         elif g.get("clear_auth_cookie"):
             response.delete_cookie(config.AUTH_COOKIE, samesite="Lax")
         response.headers["X-Content-Type-Options"] = "nosniff"

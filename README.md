@@ -269,7 +269,8 @@ Set these as environment variables (e.g. in `docker-compose.yml`):
 | `JUDGE_DB` | `judge.sqlite3` | database file (Docker: `/data/judge.sqlite3`) |
 | `JUDGE_PROBLEMS_DIR` | `./problems` | statements, tests and pictures |
 | `JUDGE_ALLOW_SIGNUP` | `1` | `0` = only the teacher creates accounts |
-| `JUDGE_COOKIE_SECURE` | `0` | `1` behind real HTTPS |
+| `JUDGE_COOKIE_SECURE` | `auto` | `auto`: cookies are `Secure` on every HTTPS request (and HSTS is sent); `1` always, `0` never |
+| `JUDGE_HSTS_MAX_AGE` | `15552000` | HSTS lifetime in seconds over HTTPS (180 days); `0` turns it off |
 | `JUDGE_SMTP_HOST` … | empty | "Forgot password" by email: the mail server, or `outbox` to write each email to `/data/outbox` instead of sending it. With `JUDGE_SMTP_PORT`, `JUDGE_SMTP_SECURITY`, `JUDGE_SMTP_USER`, `JUDGE_SMTP_PASSWORD`, `JUDGE_MAIL_FROM` and `JUDGE_PUBLIC_URL`; put them in a `.env` file (see `.env.example`), never in the repository |
 | `JUDGE_EXAMS` | `0` | `1` turns on exam mode and class accounts in bulk; `0` is a practice site where students sign up themselves |
 | `JUDGE_SSE_MAX_STREAMS` / `JUDGE_SSE_MAX_STREAMS_PER_IP` | `800` / `200` | how many live streams (one per open page) the server keeps open in total and per address; over the cap the page gets 429/503 and retries by itself |
@@ -291,12 +292,53 @@ The database is copied with SQLite's online backup API, so this is safe **while 
 newest 10 backups are kept. To restore, stop the server and run
 `python3 tools/backup.py restore <file> --yes` (the current data is backed up first).
 
+## Running behind HTTPS (Caddy or nginx)
+
+Students type passwords, so put real HTTPS in front of the judge. The judge keeps listening on
+`127.0.0.1:5000` (see `docker-compose.yml`); the proxy listens on 443 and forwards to it.
+
+**Caddy** gets and renews a Let's Encrypt certificate by itself. Put this in `/etc/caddy/Caddyfile`:
+```
+judge.example.edu {
+    reverse_proxy 127.0.0.1:5000 {
+        flush_interval -1          # pass live streams (SSE) through at once
+    }
+}
+```
+
+**nginx** (certificate from certbot):
+```
+server {
+    listen 443 ssl;
+    server_name judge.example.edu;
+    ssl_certificate     /etc/letsencrypt/live/judge.example.edu/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/judge.example.edu/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;               # live streams (SSE)
+        proxy_read_timeout 1h;
+    }
+}
+server { listen 80; server_name judge.example.edu; return 301 https://$host$request_uri; }
+```
+
+Then set **`JUDGE_TRUSTED_PROXIES=1`**. The judge then believes the proxy's `X-Forwarded-Proto: https` (and the
+client's IP for the rate limits). With the default **`JUDGE_COOKIE_SECURE=auto`**, every cookie is then
+`Secure` (the browser never sends it over plain HTTP), and the judge adds
+**`Strict-Transport-Security: max-age=15552000`** (HSTS, 180 days): the browser itself refuses plain HTTP for
+the site, so nobody on the network can downgrade a student to HTTP and read their cookie. HSTS is never sent
+for `localhost` or an IP address. Without `JUDGE_TRUSTED_PROXIES`, a forged `X-Forwarded-Proto` header is
+ignored. `tools/test_web_security.py` checks all of this.
+
 ## Putting it on a server
 
 - A Linux VPS with Docker (the judge needs `chroot`/`setuid`, which serverless or "platform" hosting
   does not allow).
 - `JUDGE_ALLOW_SIGNUP=0` if the teacher creates the accounts, a strong admin password, real HTTPS in front
-  (e.g. Caddy or nginx with Let's Encrypt), `JUDGE_COOKIE_SECURE=1` and `JUDGE_TRUSTED_PROXIES=1`
+  (see *Running behind HTTPS* above) and `JUDGE_TRUSTED_PROXIES=1`
   (without it every student looks like the proxy's IP, and the whole class shares one rate limit).
 - `docker compose ps` shows `healthy` when `/api/health` says the database answers and every worker is alive.
 - A daily `tools/backup.py backup` (cron), with the archives copied off the server.

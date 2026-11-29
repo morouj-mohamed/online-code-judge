@@ -24,6 +24,9 @@ jobs:
       - name: Concurrency (worker pool, bounded queue, no zombies)
         run: docker compose run --rm judge python3 tools/test_concurrency.py
 
+      - name: Web security rules (cookies, HSTS, CSRF, login lockout), in-process
+        run: docker compose run --rm judge python3 tools/test_web_security.py
+
       - name: Start the web server and wait until it reports healthy
         run: docker compose up -d --wait --wait-timeout 120
 
