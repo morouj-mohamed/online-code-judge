@@ -649,9 +649,14 @@ def main():
         st_a, full, _ = admin.request("GET", "/api/inspector/state")
         st_b, _, _ = admin.request("GET", "/api/inspector/concepts")
         st_c, _, _ = admin.request("GET", "/inspector")
-        check("admin: full Inspector -> 200 with workers, queue, isolation, limits",
-              st_a == st_b == st_c == 200 and full["workers"] and full["isolation"]["level"]
-              and "RLIMIT_CPU_s" in (full.get("last_limits") or {}).get("values", {}))
+        check("admin: full Inspector -> 200 with workers, queue, isolation",
+              st_a == st_b == st_c == 200 and full["workers"] and full["isolation"]["level"],
+              f"state {st_a}, concepts {st_b}, page {st_c}, isolation {(full.get('isolation') or {}).get('level')}, "
+              f"last limits {sorted((full.get('last_limits') or {}).get('values', {}))}")
+        limits = (full.get("last_limits") or {}).get("values", {})
+        check("admin: the last RLIMIT values applied to a program are reported",
+              "RLIMIT_CPU_s" in limits and "RLIMIT_AS_mb" in limits and "RLIMIT_NPROC" in limits,
+              f"last_limits = {json.dumps(full.get('last_limits'))[:300]}")
         if not args.skip_stress:
             print("[12a] Stress: 20 submissions at once (as the admin)")
             stress_burst(admin)
