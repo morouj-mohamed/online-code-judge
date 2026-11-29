@@ -201,6 +201,8 @@ RATE_LIMITS = {
     "stress":     {"session": (1, 60),  "ip": (3, 60)},
     # Login and sign-up: slows down password guessing (10 tries per 5 minutes).
     "auth":       {"session": (10, 300), "ip": (30, 300)},
+    # "Forgot password": each one may send an email, so few per hour.
+    "forgot":     {"session": (3, 3600), "ip": (10, 3600)},
     # Admin "validate with a reference solution" runs every hidden test.
     "validate":   {"session": (10, 60), "ip": (20, 60)},
 }
@@ -237,6 +239,34 @@ AUTH_TTL_S = 30 * 24 * 3600
 # Anyone may create an account (set JUDGE_ALLOW_SIGNUP=0 to close sign-up).
 # Admins are made with:  python3 tools/manage_users.py create-admin <name>
 ALLOW_SIGNUP = os.environ.get("JUDGE_ALLOW_SIGNUP", "1") == "1"
+
+# "Forgot password" by email. Accounts are still a username; an email address
+# is optional, only for this, and only the account itself and the admins see it.
+# It works only when the server can send mail:
+#   JUDGE_SMTP_HOST      the mail server, e.g. smtp.gmail.com (empty: off)
+#                        or "outbox": no mail is sent, each message is written
+#                        as a file to JUDGE_MAIL_OUTBOX (for trying it locally)
+#   JUDGE_SMTP_PORT      587 (STARTTLS) or 465 (SSL)
+#   JUDGE_SMTP_SECURITY  starttls | ssl | none
+#   JUDGE_SMTP_USER / JUDGE_SMTP_PASSWORD   the login (Gmail: an "app password")
+#   JUDGE_MAIL_FROM      the sender address (default: JUDGE_SMTP_USER)
+#   JUDGE_PUBLIC_URL     the address students open, e.g. https://judge.example.edu;
+#                        the reset link is built from it, never from the request
+#                        (a forged Host header must not redirect the link).
+SMTP_HOST = os.environ.get("JUDGE_SMTP_HOST", "").strip()
+SMTP_PORT = int(os.environ.get("JUDGE_SMTP_PORT", "587"))
+SMTP_SECURITY = os.environ.get("JUDGE_SMTP_SECURITY", "starttls").strip().lower()
+SMTP_USER = os.environ.get("JUDGE_SMTP_USER", "")
+SMTP_PASSWORD = os.environ.get("JUDGE_SMTP_PASSWORD", "")
+MAIL_FROM = os.environ.get("JUDGE_MAIL_FROM", "") or SMTP_USER
+MAIL_OUTBOX = os.environ.get("JUDGE_MAIL_OUTBOX",
+                             os.path.join(os.path.dirname(os.path.abspath(
+                                 os.environ.get("JUDGE_DB", os.path.join(BASE_DIR, "judge.sqlite3")))), "outbox"))
+PUBLIC_URL = os.environ.get("JUDGE_PUBLIC_URL", "").strip().rstrip("/")
+if SMTP_HOST == "outbox" and not PUBLIC_URL:
+    PUBLIC_URL = "http://127.0.0.1:5000"
+EMAIL_RESET_ENABLED = bool(SMTP_HOST) and bool(PUBLIC_URL)
+RESET_TTL_S = 30 * 60          # a reset link works for 30 minutes, once
 # Exams. Off (0): the site is for practice. Students sign up themselves,
 # contests are ordinary practice contests, and the teacher tools that only
 # exams need are hidden: exam mode (fullscreen, exit log, lock) and creating

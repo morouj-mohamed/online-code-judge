@@ -30,9 +30,9 @@ jobs:
       - name: API smoke test (accounts, admin, contests, hidden-test privacy, SSE) with exams off (the default)
         run: docker compose exec -T judge python3 tools/api_smoke_test.py
 
-      - name: API smoke test again with exams on (exam mode, locks, class accounts)
+      - name: API smoke test again with exams on and email in "outbox" mode (exam mode, locks, class accounts, forgot password)
         run: |
-          JUDGE_EXAMS=1 docker compose up -d --wait --wait-timeout 120
+          JUDGE_EXAMS=1 JUDGE_SMTP_HOST=outbox docker compose up -d --wait --wait-timeout 120
           docker compose exec -T judge python3 tools/api_smoke_test.py --skip-stress
           docker compose up -d --wait --wait-timeout 120
 

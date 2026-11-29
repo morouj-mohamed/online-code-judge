@@ -522,6 +522,60 @@ def main():
     status, payload, _ = dave.request("POST", "/api/inspector/stress")
     check("stress test: normal user -> 403", status == 403 and is_error(payload, "admin_only"))
 
+    # ------------------------------------------------------------ 11b. forgot password
+    _, me_info, _ = dave.request("GET", "/api/auth/me")
+    if not me_info.get("email_reset"):
+        print("[11b] Forgot password: email is not set up (JUDGE_SMTP_HOST empty)")
+        status, payload, _ = Client(args.base).request("POST", "/api/auth/forgot", body={"login": "smoke_nobody"})
+        st_page, _, _ = Client(args.base).request("GET", "/forgot-password")
+        check("forgot password is off: API and page -> 404", status == 404 and is_error(payload, "email_reset_off")
+              and st_page == 404)
+    else:
+        print("[11b] Forgot password by email (JUDGE_SMTP_HOST=outbox)")
+        sys.path.insert(0, ROOT)
+        import config as judge_config   # same machine as the server: read its outbox folder
+        import email as email_lib
+        tag = secrets.token_hex(3)
+        mona, mail_addr = Client(args.base), f"Smoke-{tag}@Example.com"
+        status, _, _ = mona.request("POST", "/api/auth/signup",
+                                    body={"username": f"smoke_m_{tag}", "password": password, "email": mail_addr})
+        _, me_info, _ = mona.request("GET", "/api/auth/me")
+        check("sign up with an optional email (stored lower-case, shown to its owner)",
+              status == 201 and me_info["user"]["email"] == mail_addr.lower())
+        status, payload, _ = Client(args.base).request("POST", "/api/auth/signup",
+                                                       body={"username": f"smoke_n_{tag}", "password": password,
+                                                             "email": mail_addr.lower()})
+        check("the same email on a second account -> 409", status == 409 and is_error(payload, "email_taken"))
+        outbox = judge_config.MAIL_OUTBOX
+        before = set(os.listdir(outbox)) if os.path.isdir(outbox) else set()
+        st_known, ans_known, _ = Client(args.base).request("POST", "/api/auth/forgot", body={"login": f"smoke_m_{tag}"})
+        st_none, ans_none, _ = Client(args.base).request("POST", "/api/auth/forgot", body={"login": f"nobody_{tag}"})
+        check("forgot: the same answer for a real and an unknown account", st_known == st_none == 200
+              and ans_known == ans_none)
+        new_files, deadline = [], time.monotonic() + 10
+        while not new_files and time.monotonic() < deadline:
+            time.sleep(0.2)
+            new_files = sorted(set(os.listdir(outbox)) - before) if os.path.isdir(outbox) else []
+        token = None
+        if new_files:
+            with open(os.path.join(outbox, new_files[-1]), "rb") as f:
+                mail_msg = email_lib.message_from_bytes(f.read())
+            found = re.search(r"#token=([\w-]+)", mail_msg.get_payload(decode=True).decode())
+            token = found.group(1) if found else None
+        check("exactly one email, to the account's address, with a reset link",
+              len(new_files) == 1 and token and mail_msg["To"] == mail_addr.lower())
+        if token:
+            st_weak, _, _ = Client(args.base).request("POST", "/api/auth/reset", body={"token": token, "password": "short"})
+            st_ok, _, _ = Client(args.base).request("POST", "/api/auth/reset", body={"token": token, "password": password + "-2"})
+            st_again, again, _ = Client(args.base).request("POST", "/api/auth/reset", body={"token": token, "password": password + "-3"})
+            check("reset: a weak password keeps the link; then it works once", st_weak == 400 and st_ok == 200
+                  and st_again == 400 and is_error(again, "invalid_token"))
+            st_old, _, _ = Client(args.base).request("POST", "/api/auth/login", body={"username": f"smoke_m_{tag}", "password": password})
+            st_new, _, _ = Client(args.base).request("POST", "/api/auth/login", body={"username": f"smoke_m_{tag}", "password": password + "-2"})
+            _, me_after, _ = mona.request("GET", "/api/auth/me")
+            check("old password refused, new one works, other browsers logged out",
+                  st_old == 401 and st_new == 200 and me_after["user"] is None)
+
     # ------------------------------------------------------------ 12. admin
     print("[12] Admin: problems")
     admin_password = make_admin()

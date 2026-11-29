@@ -60,13 +60,22 @@ form.addEventListener("submit", async (event) => {
   submitButton.classList.add("is-busy");
   submitButton.disabled = true;
   try {
-    const call = mode === "login" ? api.login : api.signup;
-    const result = await call(username.value.trim(), password.value);
+    const email = form.querySelector("#email");
+    const result = mode === "login"
+      ? await api.login(username.value.trim(), password.value)
+      : await api.signup(username.value.trim(), password.value, email ? email.value.trim() : null);
     if (result.moved_submissions) {
       sessionStorage.setItem("ocj-flash", `${result.moved_submissions} submission(s) from this browser were added to your account.`);
     }
     window.location.href = nextUrl();
   } catch (error) {
+    const emailField = form.querySelector("#email");
+    if (emailField && (error.code === "email_taken" || (error.code === "invalid_account" && /email/i.test(error.message)))) {
+      showError(describeError(error), emailField);
+      submitButton.classList.remove("is-busy");
+      submitButton.disabled = false;
+      return;
+    }
     const aboutUsername = error.code === "username_taken" ||
       (error.code === "invalid_account" && /username/i.test(error.message));
     const field = aboutUsername ? username : password;

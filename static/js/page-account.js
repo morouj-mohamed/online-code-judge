@@ -48,3 +48,39 @@ form.addEventListener("submit", async (event) => {
     button.disabled = false;
   }
 });
+
+// ---------------------------------------------------------------- email
+// Optional, only for "Forgot password". Shown only when the server can send mail.
+const emailForm = document.querySelector(".js-email-form");
+if (emailForm) {
+  const emailError = emailForm.querySelector(".js-email-error");
+  const emailButton = emailForm.querySelector(".js-email-submit");
+  const emailNow = document.querySelector(".js-email-now");
+  const showEmailError = (text, input) => {
+    emailError.textContent = text;
+    emailError.hidden = false;
+    if (input) input.focus();
+    announce(text);
+  };
+  emailForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    emailError.hidden = true;
+    const email = emailForm.elements.namedItem("email");
+    const current = emailForm.elements.namedItem("email_current");
+    if (!current.value) return showEmailError("Enter your current password.", current);
+    emailButton.classList.add("is-busy");
+    emailButton.disabled = true;
+    try {
+      const r = await api.changeEmail(email.value.trim(), current.value);
+      current.value = "";
+      emailNow.textContent = r.email ? `Now: ${r.email}` : "No email: if you forget your password, only your teacher can give you a new one.";
+      toast({ title: r.email ? "Email saved" : "Email removed", kind: "success" });
+      announce(r.email ? "Email saved" : "Email removed");
+    } catch (err) {
+      showEmailError(describeError(err).replace(/^./, (c) => c.toUpperCase()), err.code === "wrong_password" ? current : email);
+    } finally {
+      emailButton.classList.remove("is-busy");
+      emailButton.disabled = false;
+    }
+  });
+}

@@ -79,6 +79,7 @@ from judge import db as dbmod
 from judge import events as evmod
 from judge import problemstore
 from judge import queue as jqueue
+from judge import mail as mailmod
 from judge import reactions as reactmod
 from judge import sandbox
 from judge import similarity
@@ -734,7 +735,7 @@ def create_app(service=None):
     @app.context_processor
     def template_globals():
         return {"viewer": g.get("viewer"), "allow_signup": config.ALLOW_SIGNUP, "site_name": config.SITE_NAME,
-                "exams_enabled": config.EXAMS_ENABLED,
+                "exams_enabled": config.EXAMS_ENABLED, "email_reset_enabled": config.EMAIL_RESET_ENABLED,
                 "about": {"course": config.COURSE_NAME, "institution": config.INSTITUTION,
                           "team": config.TEAM, "year": config.PROJECT_YEAR, "repo": config.REPOSITORY_URL}}
 
@@ -961,7 +962,8 @@ def create_app(service=None):
     def page_account():
         if not g.viewer.user:
             return redirect(f"/login?next={request.path}")
-        return render_template("account.html", page="account")
+        return render_template("account.html", page="account",
+                               email=service.db.get_user(g.viewer.user["id"])["email"])
 
     @app.get("/admin/reactions")
     def page_admin_reactions():
@@ -995,6 +997,20 @@ def create_app(service=None):
         if g.viewer.user:
             return redirect("/")
         return render_template("auth.html", page="login", mode="login")
+
+    @app.get("/forgot-password")
+    def page_forgot():
+        if not config.EMAIL_RESET_ENABLED:
+            abort(404)
+        return render_template("password_reset.html", page="forgot", mode="forgot")
+
+    @app.get("/reset-password")
+    def page_reset():
+        # The token is in the URL fragment (#token=...): browsers never send a
+        # fragment to the server, so it stays out of logs and Referer headers.
+        if not config.EMAIL_RESET_ENABLED:
+            abort(404)
+        return render_template("password_reset.html", page="reset", mode="reset")
 
     @app.get("/signup")
     def page_signup():
@@ -1559,7 +1575,7 @@ def create_app(service=None):
         for slug_, p in per_problem.items():
             p["title"] = titles[slug_]
         return jsonify({
-            "user": {"username": user["username"], "is_admin": bool(user["is_admin"]),
+            "user": {"username": user["username"], "is_admin": bool(user["is_admin"]), "email": user["email"],
                      "created_at": user["created_at"], "last_login_at": user["last_login_at"]},
             "totals": {"submissions": len(subs), "solved": sum(p["solved"] for p in per_problem.values()),
                        "tried": len(per_problem), "verdicts": verdicts},
@@ -1665,7 +1681,12 @@ def create_app(service=None):
     # ---------------------------------------------------------------- accounts
     @app.get("/api/auth/me")
     def auth_me():
-        return jsonify({"user": public_user(g.viewer.user), "allow_signup": config.ALLOW_SIGNUP})
+        user = public_user(g.viewer.user)
+        if user:
+            # The email is shown only to its own account (and to admins elsewhere).
+            user["email"] = service.db.get_user(g.viewer.user["id"])["email"]
+        return jsonify({"user": user, "allow_signup": config.ALLOW_SIGNUP,
+                        "email_reset": config.EMAIL_RESET_ENABLED})
 
     @app.post("/api/auth/signup")
     def auth_signup():
@@ -1676,11 +1697,14 @@ def create_app(service=None):
         try:
             username = auth.validate_username(body.get("username"))
             password = auth.validate_password(body.get("password"), username)
+            email = auth.validate_email(body.get("email"))
         except auth.ValidationError as exc:
             raise ApiError(400, "invalid_account", str(exc)) from None
         try:
-            user_id = service.db.create_user(username, auth.hash_password(password))
+            user_id = service.db.create_user(username, auth.hash_password(password), email=email)
         except sqlite3.IntegrityError:
+            if email and service.db.get_user_by_email(email):
+                raise ApiError(409, "email_taken", "another account already uses this email") from None
             raise ApiError(409, "username_taken", "this username is already taken") from None
         moved = log_in(user_id)
         return jsonify({"user": {"username": username, "is_admin": False},
@@ -1734,6 +1758,88 @@ def create_app(service=None):
         service.db.set_password(user["id"], auth.hash_password(new))     # ends every session
         log_in(user["id"])                                               # a fresh one for this browser
         return jsonify({"user": public_user(full), "changed": True})
+
+    @app.post("/api/auth/email")
+    def auth_change_email():
+        """Add, change or remove (empty) the email of the logged-in account. Needs the password."""
+        user = g.viewer.user
+        if not user:
+            raise ApiError(401, "login_required", "log in first")
+        body = read_json()
+        rate_limit("auth")
+        current = body.get("current_password")
+        if not isinstance(current, str) or len(current) > 1024:
+            raise ApiError(400, "missing_fields", "current_password is required")
+        full = service.db.get_user(user["id"])
+        if not auth.verify_password(current, full["password_hash"]):
+            raise ApiError(403, "wrong_password", "your current password is not correct")
+        try:
+            email = auth.validate_email(body.get("email"))
+        except auth.ValidationError as exc:
+            raise ApiError(400, "invalid_email", str(exc)) from None
+        try:
+            service.db.set_email(user["id"], email)
+        except sqlite3.IntegrityError:
+            raise ApiError(409, "email_taken", "another account already uses this email") from None
+        return jsonify({"email": email})
+
+    @app.post("/api/auth/forgot")
+    def auth_forgot():
+        """
+        Email a one-time reset link. The answer is the same whether or not the
+        account exists or has an email, so this cannot be used to find out who
+        is registered. The mail is sent in the background.
+        """
+        if not config.EMAIL_RESET_ENABLED:
+            raise ApiError(404, "email_reset_off", "password reset by email is not set up on this server; "
+                                                   "ask your teacher for a new password")
+        body = read_json()
+        rate_limit("forgot")
+        login = body.get("login")
+        if not isinstance(login, str) or not login.strip() or len(login) > 254:
+            raise ApiError(400, "missing_fields", "enter your username or email")
+        login = login.strip()
+        user = service.db.get_user_by_email(login) if "@" in login else service.db.get_user_by_name(login)
+        # At most 3 emails an hour to one account, however many people ask.
+        if user and user["email"] and not service.limiter.check("forgot_account", [(f"user:{user['id']}", (3, 3600))]):
+            token, token_hash = auth.new_token()
+            service.db.create_password_reset(token_hash, user["id"], config.RESET_TTL_S)
+            link = f"{config.PUBLIC_URL}/reset-password#token={token}"
+            minutes = config.RESET_TTL_S // 60
+            mailmod.send_in_background(
+                user["email"], f"Reset your {config.SITE_NAME} password",
+                f"Hello {user['username']},\n\n"
+                f"Someone (hopefully you) asked to reset the password of your account on {config.SITE_NAME}.\n"
+                f"Open this link within {minutes} minutes to choose a new password (it works once):\n\n"
+                f"{link}\n\n"
+                f"If you did not ask for this, ignore this email: your password stays the same.\n")
+        return jsonify({"ok": True, "message": "If an account with that username or email has an email "
+                                               "address, a reset link is on its way. Check your inbox and spam."})
+
+    @app.post("/api/auth/reset")
+    def auth_reset():
+        """Choose a new password with the token from the email. Logs in on success."""
+        if not config.EMAIL_RESET_ENABLED:
+            raise ApiError(404, "email_reset_off", "password reset by email is not set up on this server")
+        body = read_json()
+        rate_limit("auth")
+        token, new = body.get("token"), body.get("password")
+        if not isinstance(token, str) or not token or len(token) > 200 or not isinstance(new, str):
+            raise ApiError(400, "missing_fields", "token and password are required")
+        token_hash = auth.token_hash(token)
+        # Validate the password before using the token, so a weak password
+        # does not burn the link.
+        owner = service.db.user_of_reset(token_hash)
+        try:
+            auth.validate_password(new, owner["username"] if owner else "")
+        except auth.ValidationError as exc:
+            raise ApiError(400, "invalid_password", str(exc)) from None
+        user_id = service.db.reset_password_with_token(token_hash, auth.hash_password(new))
+        if user_id is None:
+            raise ApiError(400, "invalid_token", "this reset link is not valid anymore: it was used, "
+                                                 "it expired, or a newer one was sent. Ask for a new one.")
+        log_in(user_id)
+        return jsonify({"user": public_user(service.db.get_user(user_id)), "reset": True})
 
     @app.post("/api/auth/logout")
     def auth_logout():

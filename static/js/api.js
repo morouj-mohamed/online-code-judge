@@ -63,7 +63,10 @@ export const api = {
 
   me: () => request("GET", "/api/auth/me"),
   login: (username, password) => request("POST", "/api/auth/login", { username, password }),
-  signup: (username, password) => request("POST", "/api/auth/signup", { username, password }),
+  signup: (username, password, email) => request("POST", "/api/auth/signup", { username, password, email: email || null }),
+  forgotPassword: (login) => request("POST", "/api/auth/forgot", { login }),
+  resetPassword: (token, password) => request("POST", "/api/auth/reset", { token, password }),
+  changeEmail: (email, currentPassword) => request("POST", "/api/auth/email", { email, current_password: currentPassword }),
   logout: () => request("POST", "/api/auth/logout", {}),
 
   admin: {

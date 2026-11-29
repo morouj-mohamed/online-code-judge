@@ -31,6 +31,29 @@
       </button>
     </form>
   </section>
+  {% if email_reset_enabled %}
+  <section class="card auth-card" aria-labelledby="email-title">
+    <div class="auth-head">
+      <h2 id="email-title">Email for password reset</h2>
+      <p class="muted js-email-now">{% if email %}Now: <strong>{{ email }}</strong>{% else %}No email yet: if you forget your password, only your teacher can give you a new one.{% endif %}</p>
+    </div>
+    <form class="stack js-email-form" novalidate>
+      <div class="form-error js-email-error" role="alert" hidden></div>
+      <div class="field">
+        <label for="email">Email <span class="subtle">(empty = remove it)</span></label>
+        <input class="input" id="email" name="email" type="email" maxlength="254" autocomplete="email" spellcheck="false" autocapitalize="off" value="{{ email or '' }}">
+        <p class="hint">Only you and the teachers see it. It is used for nothing but the “Forgot password” link.</p>
+      </div>
+      <div class="field">
+        <label for="email-current">Current password</label>
+        <input class="input" id="email-current" name="email_current" type="password" required maxlength="128" autocomplete="current-password">
+      </div>
+      <button class="btn btn-block js-email-submit" type="submit">
+        <span class="btn-label-idle">Save email</span><span class="btn-label-busy">Saving…</span>
+      </button>
+    </form>
+  </section>
+  {% endif %}
 </div>
 {% endblock %}
 {% block scripts %}<script type="module" src="{{ url_for('static', filename='js/page-account.js') }}"></script>{% endblock %}

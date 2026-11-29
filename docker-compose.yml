@@ -26,6 +26,15 @@ services:
       # 0 = practice site (students sign up themselves, no exam mode, no class
       # accounts). 1 = exams on. Override for one run: JUDGE_EXAMS=1 docker compose up
       JUDGE_EXAMS: "${JUDGE_EXAMS:-0}"
+      # "Forgot password" by email: off unless JUDGE_SMTP_HOST is set. Put the
+      # values in a .env file next to this one (see .env.example): never here.
+      JUDGE_SMTP_HOST: "${JUDGE_SMTP_HOST:-}"
+      JUDGE_SMTP_PORT: "${JUDGE_SMTP_PORT:-587}"
+      JUDGE_SMTP_SECURITY: "${JUDGE_SMTP_SECURITY:-starttls}"
+      JUDGE_SMTP_USER: "${JUDGE_SMTP_USER:-}"
+      JUDGE_SMTP_PASSWORD: "${JUDGE_SMTP_PASSWORD:-}"
+      JUDGE_MAIL_FROM: "${JUDGE_MAIL_FROM:-}"
+      JUDGE_PUBLIC_URL: "${JUDGE_PUBLIC_URL:-}"
     ports:
       # Published on 127.0.0.1 only: the judge runs untrusted code, so it is
       # not offered to the rest of the network.

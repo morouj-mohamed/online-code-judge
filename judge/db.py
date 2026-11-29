@@ -109,6 +109,15 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at REAL
 );
 
+-- "Forgot password" links: like the login token, only the SHA-256 of the
+-- token is stored; the token itself is only in the email. Used once.
+CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash   TEXT    PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at   REAL    NOT NULL,
+    expires_at   REAL    NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS auth_sessions (
     token_hash   TEXT    PRIMARY KEY,          -- sha256(token); the token itself lives only in the cookie
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -226,6 +235,11 @@ class Database:
             self._conn.execute("ALTER TABLE submissions ADD COLUMN previous_status TEXT")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_submissions_contest ON submissions(contest_id, id)")
+        user_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(users)")}
+        if "email" not in user_columns:
+            # Optional, for "forgot password" only. Stored lower-case.
+            self._conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+        self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL")
         contest_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(contests)")}
         if "exam_mode" not in contest_columns:
             self._conn.execute("ALTER TABLE contests ADD COLUMN exam_mode INTEGER NOT NULL DEFAULT 0")
@@ -382,13 +396,55 @@ class Database:
             return cur.rowcount
 
     # --------------------------------------------------------------------- users
-    def create_user(self, username, password_hash, is_admin=False):
-        """Insert an account. Raises sqlite3.IntegrityError if the name is taken."""
+    def create_user(self, username, password_hash, is_admin=False, email=None):
+        """Insert an account. Raises sqlite3.IntegrityError if the name (or email) is taken."""
         with self._tx() as c:
             cur = c.execute(
-                "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?)",
-                (username, password_hash, 1 if is_admin else 0, time.time()))
+                "INSERT INTO users (username, password_hash, is_admin, created_at, email) VALUES (?, ?, ?, ?, ?)",
+                (username, password_hash, 1 if is_admin else 0, time.time(), email))
             return cur.lastrowid
+
+    def get_user_by_email(self, email):
+        return self._one("SELECT * FROM users WHERE email = ?", ((email or "").lower(),))
+
+    def set_email(self, user_id, email):
+        """Set (or with None remove) the email. Raises sqlite3.IntegrityError if another account has it."""
+        with self._tx() as c:
+            c.execute("UPDATE users SET email = ? WHERE id = ?", (email, user_id))
+            c.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
+
+    # --- password reset links
+    def create_password_reset(self, token_hash, user_id, ttl_s):
+        """A new link replaces any older one of the same account."""
+        now = time.time()
+        with self._tx() as c:
+            c.execute("DELETE FROM password_resets WHERE user_id = ? OR expires_at < ?", (user_id, now))
+            c.execute("INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                      (token_hash, user_id, now, now + ttl_s))
+
+    def user_of_reset(self, token_hash):
+        """The account a still-valid reset link belongs to, or None (does not use the link)."""
+        return self._one("SELECT u.* FROM password_resets r JOIN users u ON u.id = r.user_id "
+                         "WHERE r.token_hash = ? AND r.expires_at >= ?", (token_hash, time.time()))
+
+    def reset_password_with_token(self, token_hash, password_hash):
+        """
+        Use a reset link: if it exists and has not expired, set the password,
+        delete the link (it works once) and end every login session of the
+        account. Returns the user id, or None. One transaction, so the same
+        link can never be used twice, even by two requests at once.
+        """
+        with self._tx() as c:
+            row = c.execute("SELECT user_id, expires_at FROM password_resets WHERE token_hash = ?",
+                            (token_hash,)).fetchone()
+            if row is None:
+                return None
+            c.execute("DELETE FROM password_resets WHERE user_id = ?", (row["user_id"],))
+            if row["expires_at"] < time.time():
+                return None
+            c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, row["user_id"]))
+            c.execute("DELETE FROM auth_sessions WHERE user_id = ?", (row["user_id"],))
+            return row["user_id"]
 
     def get_user(self, user_id):
         return self._one("SELECT * FROM users WHERE id = ?", (user_id,))
@@ -397,7 +453,7 @@ class Database:
         return self._one("SELECT * FROM users WHERE username = ? COLLATE NOCASE", (username,))
 
     def list_users(self):
-        return self._all("SELECT u.id, u.username, u.is_admin, u.created_at, u.last_login_at, "
+        return self._all("SELECT u.id, u.username, u.email, u.is_admin, u.created_at, u.last_login_at, "
                          "(SELECT COUNT(*) FROM submissions s WHERE s.user_id = u.id) AS submissions "
                          "FROM users u ORDER BY u.id")
 
@@ -411,6 +467,7 @@ class Database:
         with self._tx() as c:
             c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
             c.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+            c.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
 
     def touch_login(self, user_id):
         with self._tx() as c:
