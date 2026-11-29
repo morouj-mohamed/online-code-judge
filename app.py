@@ -452,6 +452,7 @@ class JudgeService:
         self.started_at = time.time()
         self._lock = threading.Lock()
         self._last_limits = None
+        self._limits_by_pid = collections.OrderedDict()   # pid -> limits seen so far for that run
         self._owners = collections.OrderedDict()   # submission id -> session id (cache)
         self._tracker = None
         self._tracker_sub = None
@@ -499,13 +500,20 @@ class JudgeService:
         if not label.startswith(("test", "sample")):
             return
         values = {k: v for k, v in details.items() if k.startswith("RLIMIT_")}
+        pid = data.get("pid")
         with self._lock:
-            current = self._last_limits
-            same_run = (current is not None and current["pid"] == data.get("pid"))
-            merged = dict(current["values"]) if same_run else {}
+            # One run reports its limits in TWO events (limits_applied, then
+            # address_space_limit_applied). With several workers the events of
+            # different runs interleave, so merge them per pid: merging only
+            # with the latest event lost the first half (CI showed a "last
+            # limits" of RLIMIT_AS only).
+            merged = self._limits_by_pid.pop(pid, {})
             merged.update(values)
-            self._last_limits = {"pid": data.get("pid"), "label": label, "ts": data.get("ts"),
-                                 "submission_id": submission_id, "values": merged}
+            self._limits_by_pid[pid] = merged
+            while len(self._limits_by_pid) > 32:
+                self._limits_by_pid.popitem(last=False)
+            self._last_limits = {"pid": pid, "label": label, "ts": data.get("ts"),
+                                 "submission_id": submission_id, "values": dict(merged)}
 
     # ------------------------------------------------------------ ownership
     def owner_of(self, submission_id):

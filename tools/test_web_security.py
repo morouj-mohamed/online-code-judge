@@ -164,12 +164,27 @@ def _locked_seconds(flask_app, name):
     return flask_app.extensions["judge"].login_guard.locked_for(name)
 
 
+def test_last_limits_interleaved():
+    print("[4] Inspector: the last limits of a run are complete even when runs interleave")
+    _app, service = make_app()
+    ev = lambda pid, step, **d: ({"pid": pid, "step": step, "ts": 0, "details": {"label": "test 1", **d}}, 7)
+    # Two workers: A's two events are split by B's first one (what a busy judge does).
+    service.observe_judge_event(*ev(101, "limits_applied", RLIMIT_CPU_s=3, RLIMIT_NPROC=32))
+    service.observe_judge_event(*ev(202, "limits_applied", RLIMIT_CPU_s=1, RLIMIT_NPROC=32))
+    service.observe_judge_event(*ev(101, "address_space_limit_applied", RLIMIT_AS_mb=512))
+    last = service.inspector_state()["last_limits"]
+    check("pid 101 keeps CPU and NPROC from its first event, plus AS",
+          last["pid"] == 101 and last["values"] == {"RLIMIT_CPU_s": 3, "RLIMIT_NPROC": 32, "RLIMIT_AS_mb": 512},
+          str(last["values"]))
+
+
 def main():
     flask_app, _service = make_app()
     test_cookies_and_hsts(flask_app)
     test_behind_proxy()
     test_csrf(flask_app)
     test_login_hardening()
+    test_last_limits_interleaved()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} checks passed")
     return 0 if passed == len(results) else 1
