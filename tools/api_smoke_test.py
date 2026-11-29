@@ -34,6 +34,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 import urllib.error
@@ -86,6 +87,9 @@ class Client:
                 timeout=60, headers=None):
         data = None
         headers = dict(headers or {})
+        if method not in ("GET", "HEAD"):
+            # Browsers send it on every POST; the server refuses one without it (CSRF).
+            headers.setdefault("Origin", self.base)
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = content_type
@@ -133,6 +137,37 @@ class Client:
         self.bodies.append("".join(raw))
         return events
 
+
+    def status_no_redirect(self, path):
+        """GET without following a redirect: returns (status, Location)."""
+        class _Stop(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), _Stop())
+        try:
+            with opener.open(urllib.request.Request(self.base + path), timeout=30) as resp:
+                return resp.status, resp.headers.get("Location", "")
+        except urllib.error.HTTPError as err:
+            return err.code, err.headers.get("Location", "")
+
+    def peek_stream(self, path, seconds, during=None):
+        """Event names seen on an SSE stream within `seconds`; `during()` runs meanwhile."""
+        names = []
+        req = urllib.request.Request(self.base + path, headers={"Accept": "text/event-stream"})
+        try:
+            with self.opener.open(req, timeout=seconds) as resp:
+                if during:
+                    threading.Thread(target=during, daemon=True).start()
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    if line.startswith(b"event:"):
+                        names.append(line[6:].strip().decode())
+        except (TimeoutError, OSError):
+            pass
+        return names
 
     def upload(self, path, filename, data):
         """POST one file as multipart/form-data (field name "file")."""
@@ -363,6 +398,7 @@ def main():
           status == 202 and sub["status"] == "Pending" and isinstance(sub["id"], int) and elapsed < 1.5,
           f"id {sub.get('id') if sub else None}, answered in {elapsed * 1000:.0f} ms")
     events, final = follow(alice, sub["id"], sub["seq"])
+    first_sub_id = sub["id"]
     names = [n for n, _ in events]
     statuses = [d["status"] for n, d in events if n == "submission"]
     tests = [d for n, d in events if n == "test"]
@@ -426,16 +462,35 @@ def main():
     check("another session cannot stream it", status == 404)
 
     # ------------------------------------------------------------ 7. inspector
-    print("[7] Inspector")
-    status, state, _ = alice.request("GET", "/api/inspector/state")
-    check("GET /api/inspector/state -> workers, queue, isolation",
-          status == 200 and state["workers"] and "capacity" in state["queue"] and state["isolation"]["level"],
-          f"{len(state['workers'])} workers, queue {state['queue']['length']}/{state['queue']['capacity']}, "
-          f"isolation {state['isolation']['level']}")
-    limits = (state.get("last_limits") or {}).get("values", {})
-    check("last RLIMIT values applied are reported",
-          "RLIMIT_CPU_s" in limits and "RLIMIT_AS_mb" in limits and "RLIMIT_NPROC" in limits,
-          ", ".join(f"{k}={v}" for k, v in sorted(limits.items())))
+    print("[7] Inspector is admin-only; the public status shows counts only")
+    st_state, _, _ = alice.request("GET", "/api/inspector/state")
+    st_concepts, _, _ = alice.request("GET", "/api/inspector/concepts")
+    st_page, where = alice.status_no_redirect("/inspector")
+    check("anonymous: Inspector API -> 401, page -> redirect to log in",
+          st_state == 401 and st_concepts == 401 and st_page in (301, 302, 303)
+          and "/login" in where, f"{st_state}, {st_concepts}, page {st_page}")
+    st_pub, pub, _ = alice.request("GET", "/api/judge/status")
+    check("GET /api/judge/status -> exactly online, workers, busy, queued",
+          st_pub == 200 and set(pub) == {"online", "workers", "busy", "queued"}, ", ".join(sorted(pub or {})))
+    st_health, health_body, _ = alice.request("GET", "/api/health")
+    check("/api/health does not tell the isolation settings", st_health == 200 and "isolation" not in health_body)
+    # A student's own lifecycle: step names, but no pid, uid, limits or paths.
+    st_own, own, _ = alice.request("GET", f"/api/submissions/{first_sub_id}?events=1")
+    judge_events = [e for e in own.get("events", []) if e["source"] != "submission"]
+    leaked = sorted({k for e in judge_events for k in e["details"]
+                     if k.startswith("RLIMIT") or k in ("uid", "euid", "gid", "directory", "new_root", "cwd",
+                                                         "child_pid", "pgid", "sid", "argv", "isolation")}
+                    | ({"pid"} if any(e["pid"] is not None for e in judge_events) else set())
+                    | ({"worker_id"} if any(e["worker_id"] is not None for e in judge_events) else set()))
+    steps = {e["step"] for e in judge_events}
+    check("own submission: lifecycle steps shown, no pid/uid/rlimit/path/worker",
+          st_own == 200 and {"fork", "exec", "reaped"} <= steps and not leaked, ", ".join(leaked) or "clean")
+    # The live stream: no worker or queue events for a student.
+    names = Client(args.base).peek_stream("/api/stream", 4, during=lambda: Client(args.base).request(
+        "POST", "/api/submit", body={"problem": "sum-two", "language": "python",
+                                     "code": read(os.path.join(TESTS_DIR, "correct.py"))}))
+    check("anonymous stream while another student submits: no worker/queue events",
+          "hello" in names and not ({"worker", "queue"} & set(names)), ", ".join(dict.fromkeys(names)))
 
     # ------------------------------------------------------------ 8. rate limit
     print("[8] Rate limit")
@@ -521,6 +576,12 @@ def main():
     check("admin API: normal user -> 403, anonymous -> 401", status == 403 and status_anon == 401)
     status, payload, _ = dave.request("POST", "/api/inspector/stress")
     check("stress test: normal user -> 403", status == 403 and is_error(payload, "admin_only"))
+    st_a, _, _ = dave.request("GET", "/api/inspector/state")
+    st_b, _, _ = dave.request("GET", "/api/inspector/concepts")
+    st_c, where = dave.status_no_redirect("/inspector")
+    check("normal user: Inspector API -> 403, page -> the public /status",
+          st_a == 403 and st_b == 403 and st_c in (301, 302, 303) and where.endswith("/status"),
+          f"{st_a}, {st_b}, page {st_c}")
 
     # ------------------------------------------------------------ 11b. forgot password
     _, me_info, _ = dave.request("GET", "/api/auth/me")
@@ -585,6 +646,17 @@ def main():
         admin = Client(args.base)
         status, _, _ = admin.request("POST", "/api/auth/login", body={"username": "smoke-admin", "password": admin_password})
         check("admin logs in", status == 200)
+        st_a, full, _ = admin.request("GET", "/api/inspector/state")
+        st_b, _, _ = admin.request("GET", "/api/inspector/concepts")
+        st_c, _, _ = admin.request("GET", "/inspector")
+        check("admin: full Inspector -> 200 with workers, queue, isolation",
+              st_a == st_b == st_c == 200 and full["workers"] and full["isolation"]["level"],
+              f"state {st_a}, concepts {st_b}, page {st_c}, isolation {(full.get('isolation') or {}).get('level')}, "
+              f"last limits {sorted((full.get('last_limits') or {}).get('values', {}))}")
+        limits = (full.get("last_limits") or {}).get("values", {})
+        check("admin: the last RLIMIT values applied to a program are reported",
+              "RLIMIT_CPU_s" in limits and "RLIMIT_AS_mb" in limits and "RLIMIT_NPROC" in limits,
+              f"last_limits = {json.dumps(full.get('last_limits'))[:300]}")
         if not args.skip_stress:
             print("[12a] Stress: 20 submissions at once (as the admin)")
             stress_burst(admin)

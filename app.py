@@ -199,6 +199,22 @@ def safe_details(details):
     return {k: v for k, v in (details or {}).items() if k not in LEAKY_KEYS}
 
 
+# What a student may see about the lifecycle of their OWN run: the step names
+# (fork, setrlimit, chroot, execve, wait4...) and a few harmless facts. Never
+# PIDs, uids, rlimit values, paths or isolation settings: those describe the
+# machine, and only admins see them (in the Inspector).
+STUDENT_DETAIL_KEYS = frozenset({"label", "test", "verdict", "time_ms", "memory_kb", "exit_code",
+                                 "signal", "number", "core_dumped", "cpu_user_ms", "cpu_sys_ms",
+                                 "wall_ms", "language", "skipped"})
+
+
+def lifecycle_event(viewer_is_admin, pid, details):
+    """(pid, details) as this viewer may see them."""
+    if viewer_is_admin:
+        return pid, safe_details(details)
+    return None, {k: v for k, v in (details or {}).items() if k in STUDENT_DETAIL_KEYS}
+
+
 # ============================================================================
 # Open live streams: a counting limit, in total and per client address
 # ============================================================================
@@ -240,6 +256,49 @@ class StreamSlots:
     def snapshot(self):
         with self._lock:
             return {"open": self._open, "max": self.total, "max_per_ip": self.per_ip}
+
+
+# ============================================================================
+# Login lock per account (see config.LOGIN_*)
+# ============================================================================
+class LoginGuard:
+    """
+    Remembers wrong passwords per account NAME (lower-case, whether or not the
+    account exists) and locks the name for a growing time. In memory: a restart
+    forgets the counters, which only ever makes the judge more lenient.
+    """
+
+    def __init__(self):
+        self._state = {}     # name -> [failures, first_failure_at, locked_until]
+        self._lock = threading.Lock()
+
+    def locked_for(self, name, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            st = self._state.get(name)
+            return max(0.0, st[2] - now) if st else 0.0
+
+    def failed(self, name, now=None):
+        """Record a wrong password. Returns the new lock length in seconds (0 = not locked)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            if len(self._state) > 50_000:            # never grows without bound
+                self._state = {k: v for k, v in self._state.items()
+                               if v[2] > now or now - v[1] < config.LOGIN_FAILURE_WINDOW_S}
+            st = self._state.get(name)
+            if st is None or (st[2] <= now and now - st[1] > config.LOGIN_FAILURE_WINDOW_S):
+                st = self._state[name] = [0, now, 0.0]
+            st[0] += 1
+            extra = st[0] - config.LOGIN_FREE_FAILURES
+            if extra < 0:
+                return 0.0
+            lock = min(config.LOGIN_LOCK_MAX_S, config.LOGIN_LOCK_BASE_S * (2 ** extra))
+            st[2] = now + lock
+            return lock
+
+    def succeeded(self, name):
+        with self._lock:
+            self._state.pop(name, None)
 
 
 # ============================================================================
@@ -381,6 +440,7 @@ class JudgeService:
         self.broker = evmod.EventBroker()
         self.pool = wmod.WorkerPool(self.db, self.broker, n_workers=workers, capacity=capacity)
         self.limiter = RateLimiter()
+        self.login_guard = LoginGuard()
         self.streams = StreamSlots(config.SSE_MAX_STREAMS, config.SSE_MAX_STREAMS_PER_IP)
         self.cgroup_v2 = sandbox.probe_cgroup_v2()   # reported in the Inspector, not used
         # "Run sample" uids: one slot per concurrent runner, after the workers'
@@ -392,6 +452,7 @@ class JudgeService:
         self.started_at = time.time()
         self._lock = threading.Lock()
         self._last_limits = None
+        self._limits_by_pid = collections.OrderedDict()   # pid -> limits seen so far for that run
         self._owners = collections.OrderedDict()   # submission id -> session id (cache)
         self._tracker = None
         self._tracker_sub = None
@@ -439,13 +500,20 @@ class JudgeService:
         if not label.startswith(("test", "sample")):
             return
         values = {k: v for k, v in details.items() if k.startswith("RLIMIT_")}
+        pid = data.get("pid")
         with self._lock:
-            current = self._last_limits
-            same_run = (current is not None and current["pid"] == data.get("pid"))
-            merged = dict(current["values"]) if same_run else {}
+            # One run reports its limits in TWO events (limits_applied, then
+            # address_space_limit_applied). With several workers the events of
+            # different runs interleave, so merge them per pid: merging only
+            # with the latest event lost the first half (CI showed a "last
+            # limits" of RLIMIT_AS only).
+            merged = self._limits_by_pid.pop(pid, {})
             merged.update(values)
-            self._last_limits = {"pid": data.get("pid"), "label": label, "ts": data.get("ts"),
-                                 "submission_id": submission_id, "values": merged}
+            self._limits_by_pid[pid] = merged
+            while len(self._limits_by_pid) > 32:
+                self._limits_by_pid.popitem(last=False)
+            self._last_limits = {"pid": pid, "label": label, "ts": data.get("ts"),
+                                 "submission_id": submission_id, "values": dict(merged)}
 
     # ------------------------------------------------------------ ownership
     def owner_of(self, submission_id):
@@ -656,7 +724,10 @@ def translate_event(service, event, viewer, allow_admin=False):
     sid = event["submission_id"]
     data = event["data"]
     if kind in ("worker", "queue"):
-        return kind, data
+        # Worker and queue events carry pids, uids and submission ids of
+        # everybody: the Inspector's data, for admins only. Students get the
+        # public numbers from GET /api/judge/status instead.
+        return (kind, data) if viewer.is_admin else None
     if sid is None or not viewer.owns(service.owner_of(sid), allow_admin=allow_admin):
         return None
     if kind == "submission":
@@ -675,9 +746,9 @@ def translate_event(service, event, viewer, allow_admin=False):
             return "test", {"submission_id": sid, "test": details.get("test"),
                             "verdict": details.get("verdict"), "time_ms": details.get("time_ms"),
                             "memory_kb": details.get("memory_kb")}
-        return "judge", {"submission_id": sid, "worker_id": data.get("worker_id"),
-                         "step": data.get("step"), "pid": data.get("pid"), "ts": data.get("ts"),
-                         "details": safe_details(details)}
+        pid, shown = lifecycle_event(viewer.is_admin, data.get("pid"), details)
+        return "judge", {"submission_id": sid, "worker_id": data.get("worker_id") if viewer.is_admin else None,
+                         "step": data.get("step"), "pid": pid, "ts": data.get("ts"), "details": shown}
     return None
 
 
@@ -713,16 +784,31 @@ def create_app(service=None):
         """
         Cross-site request forgery (CSRF) protection. A page on another site
         could make the browser send a POST here with our cookies attached.
-        Browsers add an Origin header to such requests, so any state-changing
-        request whose Origin is not this very server is refused.
+        Every state-changing request must PROVE it comes from this site:
+          1. Origin present: it must be this server (and "null" is refused:
+             sandboxed frames and some redirects send it).
+          2. No Origin (very old browsers, some privacy tools): the Referer
+             must be a page of this server.
+          3. Neither: refused. Before, a request without Origin was let
+             through, so a client that could drop the header bypassed the check.
+        Command-line tools must send an Origin header too (the test tools do).
         """
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return None
         origin = request.headers.get("Origin")
-        # Compare host:port only: the same server answers on http:// and https://.
-        if origin and origin.split("://", 1)[-1].rstrip("/") != request.host:
+        if origin is not None:
+            # Compare host:port only: the same server answers on http:// and https://.
+            if origin == "null" or origin.split("://", 1)[-1].rstrip("/") != request.host:
+                raise ApiError(403, "bad_origin", "cross-site requests are not allowed")
+            return None
+        referer = request.headers.get("Referer")
+        if referer:
+            parts = referer.split("://", 1)
+            if len(parts) == 2 and parts[1].split("/", 1)[0] == request.host:
+                return None
             raise ApiError(403, "bad_origin", "cross-site requests are not allowed")
-        return None
+        raise ApiError(403, "missing_origin", "this request has no Origin or Referer header; "
+                                              "send Origin: <this site> (browsers do it by themselves)")
 
     @app.before_request
     def upload_limit():
@@ -741,15 +827,34 @@ def create_app(service=None):
                 "about": {"course": config.COURSE_NAME, "institution": config.INSTITUTION,
                           "team": config.TEAM, "year": config.PROJECT_YEAR, "repo": config.REPOSITORY_URL}}
 
+    def cookie_secure():
+        if config.COOKIE_SECURE_MODE == "1":
+            return True
+        if config.COOKIE_SECURE_MODE == "0":
+            return False
+        # request.is_secure is True for the built-in TLS and, with ProxyFix
+        # (JUDGE_TRUSTED_PROXIES), for X-Forwarded-Proto: https.
+        return request.is_secure
+
+    def local_host():
+        host = (request.host or "").rsplit(":", 1)[0].strip("[]").lower()
+        return host in ("localhost", "") or host.endswith(".localhost") or re.fullmatch(r"[\d.]+|[0-9a-f:]+", host)
+
     @app.after_request
     def finish_response(response):
+        secure = cookie_secure()
         if g.get("new_session"):
             response.set_cookie(config.SESSION_COOKIE, g.session_id,
                                 max_age=config.SESSION_COOKIE_MAX_AGE_S, httponly=True,
-                                samesite="Lax", secure=config.SESSION_COOKIE_SECURE)
+                                samesite="Lax", secure=secure)
         if g.get("set_auth_token"):
             response.set_cookie(config.AUTH_COOKIE, g.set_auth_token, max_age=config.AUTH_TTL_S,
-                                httponly=True, samesite="Lax", secure=config.SESSION_COOKIE_SECURE)
+                                httponly=True, samesite="Lax", secure=secure)
+        if request.is_secure and config.HSTS_MAX_AGE_S > 0 and not local_host():
+            # HSTS: from now on the browser itself turns http:// into https:// for
+            # this site, so a man-in-the-middle cannot downgrade the connection
+            # and read the cookies. Not for localhost or IP addresses.
+            response.headers["Strict-Transport-Security"] = f"max-age={config.HSTS_MAX_AGE_S}"
         elif g.get("clear_auth_cookie"):
             response.delete_cookie(config.AUTH_COOKIE, samesite="Lax")
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -1086,8 +1191,7 @@ def create_app(service=None):
         ok = db_ok and not snap["closing"] and alive == len(snap["workers"]) > 0
         body = {"ok": ok, "database": db_ok, "workers": len(snap["workers"]), "workers_alive": alive,
                 "busy": sum(1 for w in snap["workers"] if w["state"] == "busy"),
-                "queue": snap["queue"]["length"], "isolation": sandbox.get_isolation().level,
-                "exams": config.EXAMS_ENABLED}
+                "queue": snap["queue"]["length"], "exams": config.EXAMS_ENABLED}
         response = jsonify(body)
         response.status_code = 200 if ok else 503
         return response
@@ -1154,10 +1258,12 @@ def create_app(service=None):
                 if e["source"] == "submission":
                     details = {**details, "message": public_message(
                         details.get("status"), details.get("message"), details.get("failed_test"))}
+                    pid = e["pid"]
                 else:
-                    details = safe_details(details)
+                    pid, details = lifecycle_event(g.viewer.is_admin, e["pid"], details)
                 events.append({"id": e["id"], "source": e["source"], "step": e["step"],
-                               "ts": e["ts"], "pid": e["pid"], "worker_id": e["worker_id"],
+                               "ts": e["ts"], "pid": pid if g.viewer.is_admin else None,
+                               "worker_id": e["worker_id"] if g.viewer.is_admin else None,
                                "details": details})
             data["events"] = events
         return jsonify(data)
@@ -1287,15 +1393,39 @@ def create_app(service=None):
 
     @app.get("/inspector")
     def page_inspector():
+        # The full Inspector shows pids, uids, rlimits, isolation settings and
+        # every student's runs: teachers only. Students have /status.
+        if not g.viewer.user:
+            return redirect(f"/login?next={request.path}")
+        if not g.viewer.is_admin:
+            return redirect("/status")
         return render_template("inspector.html", page="inspector")
 
     @app.get("/api/inspector/concepts")
     def inspector_concepts():
+        require_admin()
         return jsonify(conceptmod.catalog())
 
     @app.get("/api/inspector/state")
     def inspector_state():
+        require_admin()
         return jsonify(service.inspector_state())
+
+    @app.get("/status")
+    def page_status():
+        return render_template("status.html", page="status")
+
+    @app.get("/api/judge/status")
+    def judge_status():
+        """
+        The public, read-only view: how busy the judge is. Counts only: no
+        pids, uids, submission ids, limits or isolation settings.
+        """
+        snap = service.pool.snapshot()
+        return jsonify({"online": not snap["closing"],
+                        "workers": len(snap["workers"]),
+                        "busy": sum(1 for w in snap["workers"] if w["state"] == "busy"),
+                        "queued": snap["queue"]["length"]})
 
     @app.post("/api/inspector/stress")
     def inspector_stress():
@@ -1719,6 +1849,16 @@ def create_app(service=None):
         username, password = body.get("username"), body.get("password")
         if not isinstance(username, str) or not isinstance(password, str) or len(password) > 1024:
             raise ApiError(400, "missing_fields", "username and password are required")
+        name = username.strip().lower()[:64]
+        wait = service.login_guard.locked_for(name)
+        if wait:
+            # Locked: refuse even the RIGHT password, without checking it (but
+            # after the same delay as a check, so the timing tells nothing).
+            auth.burn_time(password)
+            seconds = max(1, int(wait + 0.999))
+            raise ApiError(429, "account_locked", f"too many wrong passwords for this account; "
+                                                  f"try again in {seconds} s",
+                           headers={"Retry-After": str(seconds)}, retry_after=seconds)
         user = service.db.get_user_by_name(username)
         if user is None:
             auth.burn_time(password)           # same delay as a real check
@@ -1726,9 +1866,11 @@ def create_app(service=None):
         else:
             ok = auth.verify_password(password, user["password_hash"])
         if not ok:
-            # One message for "no such user" and "wrong password": the answer
-            # must not reveal which usernames exist.
+            # The same counting for real and unknown names (no enumeration),
+            # and one message for "no such user" and "wrong password".
+            service.login_guard.failed(name)
             raise ApiError(401, "invalid_credentials", "wrong username or password")
+        service.login_guard.succeeded(name)
         moved = log_in(user["id"])
         return jsonify({"user": public_user(user), "moved_submissions": moved})
 

@@ -21,8 +21,14 @@ jobs:
       - name: Verdicts (every kind of program + the reference solutions of all problems)
         run: docker compose run --rm judge python3 tools/run_verdict_tests.py --reference
 
+      - name: seccomp denylist, one check per system call
+        run: docker compose run --rm judge python3 tools/test_seccomp.py
+
       - name: Concurrency (worker pool, bounded queue, no zombies)
         run: docker compose run --rm judge python3 tools/test_concurrency.py
+
+      - name: Web security rules (cookies, HSTS, CSRF, login lockout), in-process
+        run: docker compose run --rm judge python3 tools/test_web_security.py
 
       - name: Start the web server and wait until it reports healthy
         run: docker compose up -d --wait --wait-timeout 120
@@ -47,10 +53,22 @@ jobs:
           docker compose exec -T judge python3 tools/backup.py backup
           docker compose exec -T judge python3 tools/backup.py list
 
+      - name: Production compose (no source bind mount, read-only file system)
+        run: |
+          docker compose down -v
+          docker compose -f docker-compose.prod.yml up -d --build --wait --wait-timeout 180
+          docker compose -f docker-compose.prod.yml exec -T judge sh -c 'test ! -e /app/.git && test ! -e /app/.env && echo "image has no .git or .env"'
+          docker compose -f docker-compose.prod.yml exec -T judge sh -c 'touch /app/app.py 2>/dev/null && exit 1 || echo "code is read-only"'
+          docker compose -f docker-compose.prod.yml exec -T judge python3 tools/run_verdict_tests.py
+          docker compose -f docker-compose.prod.yml exec -T judge python3 tools/api_smoke_test.py --skip-stress
+          docker compose -f docker-compose.prod.yml logs --tail 50
+
       - name: Server log
         if: always()
         run: docker compose logs --tail 200
 
       - name: Clean up
         if: always()
-        run: docker compose down -v
+        run: |
+          docker compose down -v
+          docker compose -f docker-compose.prod.yml down -v

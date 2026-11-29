@@ -1800,3 +1800,13 @@ body {
 [data-page="inspector"] .insp-stress .insp-head h2 { white-space: nowrap; }
 [data-page="inspector"] .worker-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
 [data-page="inspector"] .worker-card { padding: var(--s-4); }
+
+/* Public judge status page */
+.status-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--s-4); }
+.metric-card .big-num { margin-top: var(--s-2); }
+.life-runs { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); }
+.life-runs li { display: grid; grid-template-columns: 90px 1fr; gap: var(--s-3); align-items: start; }
+.life-label { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-muted); padding-top: 2px; }
+.life-steps { display: flex; flex-wrap: wrap; gap: 4px; font-family: var(--font-mono); font-size: var(--text-xs); }
+.life-steps span { padding: 2px 8px; border-radius: 6px; background: var(--bg-elev); border: var(--hairline) solid var(--border); }
+.life-steps span + span::before { content: "→ "; color: var(--accent); }

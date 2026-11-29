@@ -16,17 +16,15 @@
     </div>
     <aside class="hero-preview" aria-labelledby="hp-title">
       <div class="hp-head">
-        <span class="hp-title" id="hp-title"><span data-icon="activity" data-size="15"></span>OS Inspector</span>
+        <span class="hp-title" id="hp-title"><span data-icon="activity" data-size="15"></span>The judge at work</span>
         <span class="hp-live js-hp-live" data-state="connecting">live</span>
       </div>
       <p class="hp-label">Worker threads</p>
       <ul class="hp-workers js-hp-workers" aria-label="Worker threads"><li class="hp-worker" data-state="idle"><span class="hp-dot"></span>Worker 1<span class="hp-what">idle</span></li></ul>
-      <p class="hp-label">Bounded queue <span class="mono subtle js-hp-queue-text">0 / 100</span></p>
+      <p class="hp-label">Bounded queue <span class="mono subtle js-hp-queue-text">0 waiting</span></p>
       <div class="hp-queue" role="img" aria-label="Queue fill"><span class="js-hp-queue-bar" style="--fill: 0%"></span></div>
-      <p class="hp-label">Sandbox of every run</p>
-      <ul class="hp-chips js-hp-iso" aria-label="Isolation"></ul>
       <p class="hp-flow" aria-hidden="true"><span>fork</span><span>setrlimit</span><span>chroot</span><span>setuid</span><span>seccomp</span><span>execve</span><span>wait4</span></p>
-      <a class="hp-open" href="/inspector">Open the Inspector <span data-icon="arrow-right" data-size="14"></span></a>
+      <a class="hp-open" href="{{ '/inspector' if viewer and viewer.is_admin else '/status' }}">{{ 'Open the Inspector' if viewer and viewer.is_admin else 'See the lifecycle of your run' }} <span data-icon="arrow-right" data-size="14"></span></a>
     </aside>
   </div>
 </section>

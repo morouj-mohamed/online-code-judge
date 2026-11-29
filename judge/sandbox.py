@@ -274,6 +274,12 @@ _DANGEROUS = ("ptrace", "process_vm_readv", "process_vm_writev",          # insp
               "keyctl", "add_key", "request_key",
               "kexec_load", "kexec_file_load", "init_module", "finit_module", "delete_module",
               "reboot", "swapon", "swapoff", "acct", "quotactl", "open_by_handle_at",
+              "name_to_handle_at",                                         # file handles (bypass paths)
+              "io_uring_enter", "io_uring_register",                       # io_uring, beyond _setup
+              "personality",                                               # e.g. turn off ASLR
+              "kcmp",                                                      # compare other processes' kernel objects
+              "mbind", "set_mempolicy", "get_mempolicy", "migrate_pages",  # NUMA memory policy
+              "move_pages", "set_mempolicy_home_node",
               "iopl", "ioperm")                                            # direct hardware I/O (x86)
 # Numbers from the kernel headers: asm/unistd_64.h (x86_64), asm-generic/unistd.h (aarch64).
 _SYSCALLS = {
@@ -285,7 +291,10 @@ _SYSCALLS = {
                "keyctl": 250, "add_key": 248, "request_key": 249, "kexec_load": 246,
                "kexec_file_load": 320, "init_module": 175, "finit_module": 313, "delete_module": 176,
                "reboot": 169, "swapon": 167, "swapoff": 168, "acct": 163, "quotactl": 179,
-               "open_by_handle_at": 304, "iopl": 172, "ioperm": 173},
+               "open_by_handle_at": 304, "iopl": 172, "ioperm": 173,
+               "name_to_handle_at": 303, "io_uring_enter": 426, "io_uring_register": 427, "personality": 135,
+               "kcmp": 312, "mbind": 237, "set_mempolicy": 238, "get_mempolicy": 239, "migrate_pages": 256,
+               "move_pages": 279, "set_mempolicy_home_node": 450},
     "aarch64": {"socket": 198, "io_uring_setup": 425, "clone": 220, "clone3": 435,
                 "ptrace": 117, "process_vm_readv": 270, "process_vm_writev": 271, "mount": 40,
                 "umount2": 39, "pivot_root": 41, "chroot": 51, "mount_setattr": 442, "open_tree": 428,
@@ -294,7 +303,10 @@ _SYSCALLS = {
                 "keyctl": 219, "add_key": 217, "request_key": 218, "kexec_load": 104,
                 "kexec_file_load": 294, "init_module": 105, "finit_module": 273, "delete_module": 106,
                 "reboot": 142, "swapon": 224, "swapoff": 225, "acct": 89, "quotactl": 60,
-                "open_by_handle_at": 265},
+                "open_by_handle_at": 265,
+                "name_to_handle_at": 264, "io_uring_enter": 426, "io_uring_register": 427, "personality": 92,
+                "kcmp": 272, "mbind": 235, "set_mempolicy": 237, "get_mempolicy": 236, "migrate_pages": 238,
+                "move_pages": 239, "set_mempolicy_home_node": 450},
 }
 _SECCOMP_ARCHES = {"x86_64": (0xC000003E, True), "aarch64": (0xC00000B7, False)}   # AUDIT_ARCH, x32 check
 # CLONE_NEWNS | NEWCGROUP | NEWUTS | NEWIPC | NEWUSER | NEWPID | NEWNET

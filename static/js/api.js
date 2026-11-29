@@ -60,6 +60,7 @@ export const api = {
     request("GET", `/api/submissions/${id}${withEvents ? "?events=1" : ""}`),
   sampleRun: (id) => request("POST", `/api/submissions/${id}/sample-run`),
   inspector: () => request("GET", "/api/inspector/state"),
+  judgeStatus: () => request("GET", "/api/judge/status"),
 
   me: () => request("GET", "/api/auth/me"),
   login: (username, password) => request("POST", "/api/auth/login", { username, password }),
