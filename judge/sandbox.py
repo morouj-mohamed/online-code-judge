@@ -674,6 +674,35 @@ def _link_tree(cache, root):
 
 
 # ============================================================================
+# cgroup v2: only probed and reported, not used (see README "Known limitations")
+# ============================================================================
+def probe_cgroup_v2():
+    """
+    Could the judge put each run in its own cgroup (memory.max, pids.max)?
+    Returns (available, reason). In an unprivileged Docker container the answer
+    is no: /sys/fs/cgroup is mounted read-only, and making it writable needs
+    `privileged: true`, which would give back every capability we drop.
+    """
+    root = "/sys/fs/cgroup"
+    if not os.path.exists(os.path.join(root, "cgroup.controllers")):
+        return False, "no cgroup v2 hierarchy at /sys/fs/cgroup (cgroup v1 or none)"
+    try:
+        with open("/proc/self/cgroup") as f:
+            mine = next((line.split("::", 1)[1].strip() for line in f if line.startswith("0::")), "/")
+    except OSError:
+        mine = "/"
+    here = os.path.join(root, mine.lstrip("/"))
+    with open(os.path.join(root, "cgroup.controllers")) as f:
+        controllers = f.read().split()
+    missing = [c for c in ("memory", "pids") if c not in controllers]
+    if missing:
+        return False, f"cgroup v2 without the {', '.join(missing)} controller"
+    if not os.access(here, os.W_OK):
+        return False, "cgroup v2 is read-only here (normal for an unprivileged container)"
+    return True, f"cgroup v2 writable at {here} (memory and pids controllers present)"
+
+
+# ============================================================================
 # The compiler's own jail: a read-only copy of the C/C++ toolchain
 # ============================================================================
 # The compiler reads untrusted text, and the preprocessor opens any file it is

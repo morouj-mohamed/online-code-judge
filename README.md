@@ -176,6 +176,34 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   submit and sample runs; Origin check on every state-changing request; strict Content-Security-Policy
   (`script-src 'self'`); uploads are type-checked from their bytes (no SVG/HTML).
 
+## Known limitations
+
+### Memory: `RLIMIT_AS` instead of a cgroup
+Each run is limited with `setrlimit(RLIMIT_AS)`, not with a cgroup. The two measure different things:
+
+| | `RLIMIT_AS` (used here) | cgroup v2 `memory.max` (not used) |
+|---|---|---|
+| What it counts | **virtual** address space: everything mapped, even if never touched | memory **really used** (resident pages and page cache) |
+| Scope | **one process**; each child of a `fork()` gets its own full budget | the **whole group**: the program and everything it starts |
+| When it is hit | `malloc()`/`mmap()` fail (`NULL`, `ENOMEM`, `std::bad_alloc`) | the kernel's OOM killer kills a process in the group |
+| Side effects | runtimes that reserve big address ranges need more (Python gets 2×; Java or Go would hardly start) | none of these |
+| Processes | `RLIMIT_NPROC` counts **every** process of the uid | `pids.max` counts the tasks **in the group** |
+
+**Why it is not used:** a program cannot create a cgroup unless `/sys/fs/cgroup` is writable. Docker mounts it **read-only** in
+an unprivileged container, and making it writable needs `privileged: true`. That would give back every capability the
+container drops, which is a far worse trade. The Inspector reports this honestly ("per-run cgroup: not used", from
+`probe_cgroup_v2()`).
+
+**What covers the gap:**
+- **Fork bombs:** `RLIMIT_NPROC` (32), with one uid **per worker** so the counts never mix; the watchdog adds up the CPU of
+  the whole process group; `killpg()` ends it.
+- **Real memory use:** measured from `/proc/<pid>/status` (`VmHWM`) and compared with the limit.
+- **Docker's own cgroup for the whole container:** `mem_limit: 2g` and `pids_limit: 2048` in `docker-compose.yml`. They
+  protect the machine, but not one student from another.
+
+On a Linux server where the judge runs directly as root, per-run cgroups would be the next step: one cgroup per run, with
+`memory.max` and `pids.max` written before the child `execve()`s.
+
 ## Run it
 
 You need **Docker Desktop** (Windows: with WSL 2) and Git.

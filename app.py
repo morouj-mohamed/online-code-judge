@@ -382,6 +382,7 @@ class JudgeService:
         self.pool = wmod.WorkerPool(self.db, self.broker, n_workers=workers, capacity=capacity)
         self.limiter = RateLimiter()
         self.streams = StreamSlots(config.SSE_MAX_STREAMS, config.SSE_MAX_STREAMS_PER_IP)
+        self.cgroup_v2 = sandbox.probe_cgroup_v2()   # reported in the Inspector, not used
         # "Run sample" uids: one slot per concurrent runner, after the workers'
         # slots. Our own BoundedQueue doubles as a pool of free slots: get() takes
         # one (waiting if all are busy), put() gives it back.
@@ -610,6 +611,7 @@ class JudgeService:
                               "default_memory_mb": config.DEFAULT_MEMORY_LIMIT_MB},
             "isolation": {"level": iso.level, "chroot": iso.chroot,
                           "drop_privileges": iso.drop_privileges, "no_network": iso.no_network,
+                          "cgroup_v2": self.cgroup_v2[0], "cgroup_v2_reason": self.cgroup_v2[1],
                           "description": iso.description,
                           "sandbox_uid_base": config.SANDBOX_UID},
             "queue": snap["queue"],
