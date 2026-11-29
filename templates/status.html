@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Judge status · {{ site_name }}{% endblock %}
+{% block content %}
+<div class="container page" id="status-page">
+  <div class="page-head">
+    <div class="stack" style="gap: 8px">
+      <p class="eyebrow">Public view · read-only</p>
+      <h1>Judge status</h1>
+      <p class="muted">How busy the judge is, and what the operating system did with <strong>your own</strong> last submission.
+        The full OS Inspector (every process, pid, uid and limit) is for teachers.</p>
+    </div>
+  </div>
+
+  <section class="status-counts" aria-label="Judge load" aria-live="polite">
+    <div class="card card-pad metric-card"><p class="eyebrow">Waiting in the queue</p><p class="big-num js-queued">–</p></div>
+    <div class="card card-pad metric-card"><p class="eyebrow">Workers busy</p><p class="big-num js-busy">–</p></div>
+    <div class="card card-pad metric-card"><p class="eyebrow">Judge</p><p class="big-num js-online">–</p></div>
+  </section>
+
+  <section class="card card-pad stack" aria-labelledby="life-title" style="margin-top: var(--s-6)">
+    <div class="row-wrap">
+      <h2 id="life-title" class="card-title">Lifecycle of your submission</h2>
+      <span class="spacer"></span>
+      <label class="sr-only" for="pick">Submission</label>
+      <select class="select js-pick" id="pick" hidden></select>
+    </div>
+    <div class="js-life" aria-live="polite"><p class="muted">Loading…</p></div>
+    <p class="subtle hint">Each run is a real process: <span class="mono">fork()</span> makes it, limits and the sandbox are set,
+      <span class="mono">execve()</span> starts your program, and <span class="mono">wait4()</span> collects how it ended.</p>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script type="module" src="{{ url_for('static', filename='js/page-status.js') }}"></script>{% endblock %}

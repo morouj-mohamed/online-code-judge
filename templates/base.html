@@ -33,9 +33,15 @@
         <a href="/contests" {% if page == 'contests' %}aria-current="page"{% endif %}>
           <span data-icon="trophy"></span><span>Contests</span>
         </a>
+        {% if viewer and viewer.is_admin %}
         <a href="/inspector" {% if page == 'inspector' %}aria-current="page"{% endif %}>
           <span data-icon="activity"></span><span>Inspector</span>
         </a>
+        {% else %}
+        <a href="/status" {% if page == 'status' %}aria-current="page"{% endif %}>
+          <span data-icon="activity"></span><span>Status</span>
+        </a>
+        {% endif %}
         <a href="/submissions" {% if page in ('submissions', 'result') %}aria-current="page"{% endif %}>
           <span data-icon="list"></span><span>Submissions</span>
         </a>

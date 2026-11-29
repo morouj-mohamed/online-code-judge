@@ -38,8 +38,28 @@ def check(name, ok, detail=""):
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  ({detail})" if detail else ""))
 
 
+ADMIN = None   # an opener logged in as admin: the stream counts are in the admin-only Inspector
+
+
+def admin_login(base):
+    """Create (or reset) "streams-admin" with tools/manage_users.py, on the server's machine, and log in."""
+    import http.cookiejar
+    import secrets
+    import subprocess
+    password = secrets.token_urlsafe(18)
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "manage_users.py")
+    env = dict(os.environ, JUDGE_ADMIN_PASSWORD=password)
+    for command in ("create-admin", "set-password", "promote"):
+        subprocess.run([sys.executable, script, command, "streams-admin"], env=env, capture_output=True, check=False)
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    req = urllib.request.Request(base + "/api/auth/login", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"username": "streams-admin", "password": password}).encode())
+    opener.open(req, timeout=30).read()
+    return opener
+
+
 def get_json(base, path):
-    with urllib.request.urlopen(base + path, timeout=30) as resp:
+    with ADMIN.open(base + path, timeout=30) as resp:
         return json.load(resp)
 
 
@@ -90,6 +110,12 @@ def main():
     if soft != resource.RLIM_INFINITY and soft < 4096:
         resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard) if hard != resource.RLIM_INFINITY else 4096, hard))
 
+    global ADMIN
+    ADMIN = admin_login(args.base)
+    # Streams closed just before this test (an earlier test, a closed tab)
+    # are counted until the next heartbeat: let them drain first.
+    import config
+    wait_open(args.base, 0, timeout=config.SSE_HEARTBEAT_S + 5)
     caps = get_json(args.base, "/api/inspector/state")["streams"]
     base_open = caps["open"]
     per_ip = caps["max_per_ip"]

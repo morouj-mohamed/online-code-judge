@@ -199,6 +199,22 @@ def safe_details(details):
     return {k: v for k, v in (details or {}).items() if k not in LEAKY_KEYS}
 
 
+# What a student may see about the lifecycle of their OWN run: the step names
+# (fork, setrlimit, chroot, execve, wait4...) and a few harmless facts. Never
+# PIDs, uids, rlimit values, paths or isolation settings: those describe the
+# machine, and only admins see them (in the Inspector).
+STUDENT_DETAIL_KEYS = frozenset({"label", "test", "verdict", "time_ms", "memory_kb", "exit_code",
+                                 "signal", "number", "core_dumped", "cpu_user_ms", "cpu_sys_ms",
+                                 "wall_ms", "language", "skipped"})
+
+
+def lifecycle_event(viewer_is_admin, pid, details):
+    """(pid, details) as this viewer may see them."""
+    if viewer_is_admin:
+        return pid, safe_details(details)
+    return None, {k: v for k, v in (details or {}).items() if k in STUDENT_DETAIL_KEYS}
+
+
 # ============================================================================
 # Open live streams: a counting limit, in total and per client address
 # ============================================================================
@@ -656,7 +672,10 @@ def translate_event(service, event, viewer, allow_admin=False):
     sid = event["submission_id"]
     data = event["data"]
     if kind in ("worker", "queue"):
-        return kind, data
+        # Worker and queue events carry pids, uids and submission ids of
+        # everybody: the Inspector's data, for admins only. Students get the
+        # public numbers from GET /api/judge/status instead.
+        return (kind, data) if viewer.is_admin else None
     if sid is None or not viewer.owns(service.owner_of(sid), allow_admin=allow_admin):
         return None
     if kind == "submission":
@@ -675,9 +694,9 @@ def translate_event(service, event, viewer, allow_admin=False):
             return "test", {"submission_id": sid, "test": details.get("test"),
                             "verdict": details.get("verdict"), "time_ms": details.get("time_ms"),
                             "memory_kb": details.get("memory_kb")}
-        return "judge", {"submission_id": sid, "worker_id": data.get("worker_id"),
-                         "step": data.get("step"), "pid": data.get("pid"), "ts": data.get("ts"),
-                         "details": safe_details(details)}
+        pid, shown = lifecycle_event(viewer.is_admin, data.get("pid"), details)
+        return "judge", {"submission_id": sid, "worker_id": data.get("worker_id") if viewer.is_admin else None,
+                         "step": data.get("step"), "pid": pid, "ts": data.get("ts"), "details": shown}
     return None
 
 
@@ -1086,8 +1105,7 @@ def create_app(service=None):
         ok = db_ok and not snap["closing"] and alive == len(snap["workers"]) > 0
         body = {"ok": ok, "database": db_ok, "workers": len(snap["workers"]), "workers_alive": alive,
                 "busy": sum(1 for w in snap["workers"] if w["state"] == "busy"),
-                "queue": snap["queue"]["length"], "isolation": sandbox.get_isolation().level,
-                "exams": config.EXAMS_ENABLED}
+                "queue": snap["queue"]["length"], "exams": config.EXAMS_ENABLED}
         response = jsonify(body)
         response.status_code = 200 if ok else 503
         return response
@@ -1154,10 +1172,12 @@ def create_app(service=None):
                 if e["source"] == "submission":
                     details = {**details, "message": public_message(
                         details.get("status"), details.get("message"), details.get("failed_test"))}
+                    pid = e["pid"]
                 else:
-                    details = safe_details(details)
+                    pid, details = lifecycle_event(g.viewer.is_admin, e["pid"], details)
                 events.append({"id": e["id"], "source": e["source"], "step": e["step"],
-                               "ts": e["ts"], "pid": e["pid"], "worker_id": e["worker_id"],
+                               "ts": e["ts"], "pid": pid if g.viewer.is_admin else None,
+                               "worker_id": e["worker_id"] if g.viewer.is_admin else None,
                                "details": details})
             data["events"] = events
         return jsonify(data)
@@ -1287,15 +1307,39 @@ def create_app(service=None):
 
     @app.get("/inspector")
     def page_inspector():
+        # The full Inspector shows pids, uids, rlimits, isolation settings and
+        # every student's runs: teachers only. Students have /status.
+        if not g.viewer.user:
+            return redirect(f"/login?next={request.path}")
+        if not g.viewer.is_admin:
+            return redirect("/status")
         return render_template("inspector.html", page="inspector")
 
     @app.get("/api/inspector/concepts")
     def inspector_concepts():
+        require_admin()
         return jsonify(conceptmod.catalog())
 
     @app.get("/api/inspector/state")
     def inspector_state():
+        require_admin()
         return jsonify(service.inspector_state())
+
+    @app.get("/status")
+    def page_status():
+        return render_template("status.html", page="status")
+
+    @app.get("/api/judge/status")
+    def judge_status():
+        """
+        The public, read-only view: how busy the judge is. Counts only: no
+        pids, uids, submission ids, limits or isolation settings.
+        """
+        snap = service.pool.snapshot()
+        return jsonify({"online": not snap["closing"],
+                        "workers": len(snap["workers"]),
+                        "busy": sum(1 for w in snap["workers"] if w["state"] == "busy"),
+                        "queued": snap["queue"]["length"]})
 
     @app.post("/api/inspector/stress")
     def inspector_stress():
