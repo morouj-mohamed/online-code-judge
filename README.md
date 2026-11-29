@@ -183,6 +183,13 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   the link is built from `JUDGE_PUBLIC_URL`, never from the request's Host header. "Forgot password" gives the
   same answer whether or not the account exists, and sends at most 3 emails an hour to one account. A reset
   logs the account out everywhere. The email is shown only to its owner and the admins.
+- **Login hardening:** besides the rate limits per session and per IP, each **account name** gets 5 wrong
+  passwords per 15 minutes; then it is locked for 30 s, doubling with every further failure (up to 15 min).
+  While locked, even the right password is refused (otherwise the lock would be useless), and unknown
+  usernames are counted the same way, so the lock does not reveal which accounts exist. Trade-off: someone
+  can lock a student out on purpose for a few minutes; the lock is short and grows only while they keep
+  trying. **Password rule:** 8+ characters of at least two kinds (lower, upper, digits, symbols), not a
+  common password, not containing the username, not one repeated character.
 - Passwords: salted scrypt hashes; login tokens stored as SHA-256; `HttpOnly` cookies; rate limits on login,
   submit and sample runs; CSRF check on every state-changing request (its `Origin` must be this site; without `Origin`, its `Referer` must be; with neither it is refused, as is `Origin: null`); strict Content-Security-Policy
   (`script-src 'self'`); uploads are type-checked from their bytes (no SVG/HTML).

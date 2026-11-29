@@ -259,6 +259,49 @@ class StreamSlots:
 
 
 # ============================================================================
+# Login lock per account (see config.LOGIN_*)
+# ============================================================================
+class LoginGuard:
+    """
+    Remembers wrong passwords per account NAME (lower-case, whether or not the
+    account exists) and locks the name for a growing time. In memory: a restart
+    forgets the counters, which only ever makes the judge more lenient.
+    """
+
+    def __init__(self):
+        self._state = {}     # name -> [failures, first_failure_at, locked_until]
+        self._lock = threading.Lock()
+
+    def locked_for(self, name, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            st = self._state.get(name)
+            return max(0.0, st[2] - now) if st else 0.0
+
+    def failed(self, name, now=None):
+        """Record a wrong password. Returns the new lock length in seconds (0 = not locked)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            if len(self._state) > 50_000:            # never grows without bound
+                self._state = {k: v for k, v in self._state.items()
+                               if v[2] > now or now - v[1] < config.LOGIN_FAILURE_WINDOW_S}
+            st = self._state.get(name)
+            if st is None or (st[2] <= now and now - st[1] > config.LOGIN_FAILURE_WINDOW_S):
+                st = self._state[name] = [0, now, 0.0]
+            st[0] += 1
+            extra = st[0] - config.LOGIN_FREE_FAILURES
+            if extra < 0:
+                return 0.0
+            lock = min(config.LOGIN_LOCK_MAX_S, config.LOGIN_LOCK_BASE_S * (2 ** extra))
+            st[2] = now + lock
+            return lock
+
+    def succeeded(self, name):
+        with self._lock:
+            self._state.pop(name, None)
+
+
+# ============================================================================
 # Rate limiting: a sliding window of request times per key
 # ============================================================================
 class RateLimiter:
@@ -397,6 +440,7 @@ class JudgeService:
         self.broker = evmod.EventBroker()
         self.pool = wmod.WorkerPool(self.db, self.broker, n_workers=workers, capacity=capacity)
         self.limiter = RateLimiter()
+        self.login_guard = LoginGuard()
         self.streams = StreamSlots(config.SSE_MAX_STREAMS, config.SSE_MAX_STREAMS_PER_IP)
         self.cgroup_v2 = sandbox.probe_cgroup_v2()   # reported in the Inspector, not used
         # "Run sample" uids: one slot per concurrent runner, after the workers'
@@ -1797,6 +1841,16 @@ def create_app(service=None):
         username, password = body.get("username"), body.get("password")
         if not isinstance(username, str) or not isinstance(password, str) or len(password) > 1024:
             raise ApiError(400, "missing_fields", "username and password are required")
+        name = username.strip().lower()[:64]
+        wait = service.login_guard.locked_for(name)
+        if wait:
+            # Locked: refuse even the RIGHT password, without checking it (but
+            # after the same delay as a check, so the timing tells nothing).
+            auth.burn_time(password)
+            seconds = max(1, int(wait + 0.999))
+            raise ApiError(429, "account_locked", f"too many wrong passwords for this account; "
+                                                  f"try again in {seconds} s",
+                           headers={"Retry-After": str(seconds)}, retry_after=seconds)
         user = service.db.get_user_by_name(username)
         if user is None:
             auth.burn_time(password)           # same delay as a real check
@@ -1804,9 +1858,11 @@ def create_app(service=None):
         else:
             ok = auth.verify_password(password, user["password_hash"])
         if not ok:
-            # One message for "no such user" and "wrong password": the answer
-            # must not reveal which usernames exist.
+            # The same counting for real and unknown names (no enumeration),
+            # and one message for "no such user" and "wrong password".
+            service.login_guard.failed(name)
             raise ApiError(401, "invalid_credentials", "wrong username or password")
+        service.login_guard.succeeded(name)
         moved = log_in(user["id"])
         return jsonify({"user": public_user(user), "moved_submissions": moved})
 

@@ -278,6 +278,17 @@ if SMTP_HOST == "outbox" and not PUBLIC_URL:
     PUBLIC_URL = "http://127.0.0.1:5000"
 EMAIL_RESET_ENABLED = bool(SMTP_HOST) and bool(PUBLIC_URL)
 RESET_TTL_S = 30 * 60          # a reset link works for 30 minutes, once
+
+# Per-ACCOUNT login lock. The rate limits are per session and per IP, so a
+# guesser rotating addresses was never slowed down on one account. After
+# LOGIN_FREE_FAILURES wrong passwords within LOGIN_FAILURE_WINDOW_S, the account
+# is locked for LOGIN_LOCK_BASE_S, doubling with every further failure, up to
+# LOGIN_LOCK_MAX_S. Unknown usernames get exactly the same treatment, so the
+# lock does not reveal which accounts exist.
+LOGIN_FREE_FAILURES = 5
+LOGIN_FAILURE_WINDOW_S = 15 * 60
+LOGIN_LOCK_BASE_S = float(os.environ.get("JUDGE_LOGIN_LOCK_BASE_S", "30"))
+LOGIN_LOCK_MAX_S = 15 * 60
 # Exams. Off (0): the site is for practice. Students sign up themselves,
 # contests are ordinary practice contests, and the teacher tools that only
 # exams need are hidden: exam mode (fullscreen, exit log, lock) and creating

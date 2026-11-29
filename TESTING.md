@@ -63,7 +63,7 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 - [ ] **3.2** Sign up صح → رسالة "N submissions were added to your account" (اللي عملتهم وانت زائر)
 - [ ] **3.3** قائمة الاسم فوق → My submissions / Log out
 - [ ] **3.4** Log out → الـ submissions بتاعة الحساب مش ظاهرة · Log in تاني → ترجع
-- [ ] **3.5** Log in بباسورد غلط → "wrong username or password" · 10 محاولات غلط ورا بعض → "Too many tries… Please wait about 5 minutes"
+- [ ] **3.5** Log in بباسورد غلط → "wrong username or password" · 5 محاولات غلط لنفس الحساب → الحساب يتقفل 30 ثانية ("too many wrong passwords for this account"), وحتى الباسورد الصح مش هيدخل لحد ما الوقت يخلص · Sign up بباسورد زي `password123` → مرفوض
 - [ ] **3.6** افتح نفس الحساب من متصفح تاني → نفس الـ submissions
 - [ ] **3.7** قائمة الاسم → **Change password**: باسورد حالي غلط → رسالة · الجديد مش زي التكرار → رسالة · صح → "Password changed"
 - [ ] **3.8** بعد تغيير الباسورد: المتصفح التاني اتعمله Log out، وده لسه داخل، والباسورد القديم مابقاش شغال

@@ -98,11 +98,38 @@ def validate_email(email):
     return email.strip().lower()
 
 
-def validate_password(password, username=""):
+# The passwords people pick first. Refused, along with simple variations of them.
+COMMON_PASSWORDS = frozenset("""
+password password1 password12 password123 passw0rd p@ssw0rd p@ssword qwerty qwerty123 qwertyuiop
+azerty abc123 abc12345 abcd1234 abcdef123 123456789 1234567890 12345678 11111111 00000000 87654321
+iloveyou welcome welcome1 letmein letmein1 admin admin123 administrator root toor changeme changeme1
+monkey dragon football baseball sunshine princess master shadow superman batman trustno1 secret
+student student1 student123 teacher teacher1 teacher123 computer internet whatever starwars
+""".split())
+
+
+def password_problem(password, username=""):
+    """None if the password is acceptable, else a short reason. A basic rule, not a strength meter."""
     if not isinstance(password, str) or not (PASSWORD_MIN <= len(password) <= PASSWORD_MAX):
-        raise ValidationError(f"Password: {PASSWORD_MIN} to {PASSWORD_MAX} characters.")
-    if username and password.lower() == username.lower():
-        raise ValidationError("The password must not be the same as the username.")
+        return f"use {PASSWORD_MIN} to {PASSWORD_MAX} characters"
+    low = password.lower()
+    if username and username.lower() in low:
+        return "do not put your username in it"
+    if len(set(password)) <= 2:
+        return "use more than one or two different characters"
+    if low in COMMON_PASSWORDS or low.rstrip("0123456789!.") in COMMON_PASSWORDS:
+        return "this is one of the most common passwords: pick something less guessable"
+    kinds = sum((any(c.islower() for c in password), any(c.isupper() for c in password),
+                 any(c.isdigit() for c in password), any(not c.isalnum() for c in password)))
+    if kinds < 2:
+        return "mix at least two kinds of characters: lowercase, uppercase, digits, symbols"
+    return None
+
+
+def validate_password(password, username=""):
+    problem = password_problem(password, username)
+    if problem:
+        raise ValidationError(f"Password: {problem}.")
     return password
 
 
@@ -111,8 +138,12 @@ _READABLE = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def readable_password(length=10):
-    """A random password for a new student: 10 characters, ~57 bits of randomness."""
-    return "".join(secrets.choice(_READABLE) for _ in range(length))
+    """A random password for a new student: 10 characters, ~57 bits of randomness.
+    Always has a lowercase letter, an uppercase letter and a digit (the strength rule)."""
+    while True:
+        pw = "".join(secrets.choice(_READABLE) for _ in range(length))
+        if any(c.islower() for c in pw) and any(c.isupper() for c in pw) and any(c.isdigit() for c in pw):
+            return pw
 
 
 def new_token():

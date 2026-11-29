@@ -9,6 +9,8 @@ Flask's test client:
   [1] cookies: Secure over HTTPS, not over plain HTTP; HSTS over HTTPS for a
       real host name, never for localhost or an IP address
   [2] CSRF: a POST without Origin is refused unless its Referer is this site
+  [3] login: per-account lock with a growing delay (also for unknown names),
+      and a basic password-strength rule
 
 Usage:  python3 tools/test_web_security.py
 Exit status: 0 if every check passed.
@@ -103,11 +105,71 @@ def test_csrf(flask_app):
     check("GET needs no Origin (it changes nothing)", get.status_code == 200)
 
 
+def test_login_hardening():
+    print("[3] Login: per-account lock with growing delay, and a basic password rule")
+    import time
+    import config
+    from judge import auth
+    weak = {"short": "Ab1", "common": "Password123", "one kind only": "abcdefghij",
+            "repeated": "aaaaaaaa", "contains the username": "xx-lockme-99"}
+    problems = {k: auth.password_problem(v, "lockme") for k, v in weak.items()}
+    check("weak passwords are refused (" + ", ".join(weak) + ")", all(problems.values()),
+          "; ".join(f"{k}: {v}" for k, v in problems.items() if not v))
+    check("a reasonable password is accepted", auth.password_problem("blue-River-42", "lockme") is None)
+    check("generated class passwords always pass the rule",
+          all(auth.password_problem(auth.readable_password()) is None for _ in range(300)))
+
+    flask_app, _ = make_app()
+    site = "http://judge.example.edu"
+    c = flask_app.test_client()
+    r = c.post("/api/auth/signup", json={"username": "weakling", "password": "Password123"},
+               base_url=site, headers={"Origin": site})
+    check("sign-up with a common password -> 400 with the reason",
+          r.status_code == 400 and "common" in r.get_json()["error"]["message"], r.get_json()["error"]["message"])
+    r = c.post("/api/auth/signup", json={"username": "lockme", "password": "blue-River-42"},
+               base_url=site, headers={"Origin": site})
+    check("sign-up with a good password -> 201", r.status_code == 201)
+
+    old_base = config.LOGIN_LOCK_BASE_S
+    config.LOGIN_LOCK_BASE_S = 1.0          # short lock, so the test can wait for it to end
+    try:
+        def login(name, password):
+            r = flask_app.test_client().post("/api/auth/login", json={"username": name, "password": password},
+                                             base_url=site, headers={"Origin": site})
+            return r.status_code, (r.get_json() or {}).get("error", {}).get("code"), r.headers.get("Retry-After")
+        tries = [login("lockme", f"wrong-guess-{i}")[0] for i in range(config.LOGIN_FREE_FAILURES)]
+        check(f"{config.LOGIN_FREE_FAILURES} wrong passwords -> 401 each", tries == [401] * config.LOGIN_FREE_FAILURES,
+              str(tries))
+        locked = login("lockme", "blue-River-42")
+        check("then even the RIGHT password -> 429 account_locked with Retry-After",
+              locked[0] == 429 and locked[1] == "account_locked" and locked[2], str(locked))
+        ghost = [login("no_such_user_x", f"guess-{i}")[0] for i in range(config.LOGIN_FREE_FAILURES)]
+        ghost.append(login("no_such_user_x", "anything-1")[0])
+        check("an unknown username is treated exactly the same (no enumeration)",
+              ghost == [401] * config.LOGIN_FREE_FAILURES + [429], str(ghost))
+        time.sleep(1.2)
+        again = login("lockme", "wrong-again-1")
+        check("after the lock, one more wrong password -> locked again, for twice as long",
+              again[0] == 401 and _locked_seconds(flask_app, "lockme") > 1.5,
+              f"{again[0]}, lock {_locked_seconds(flask_app, 'lockme'):.1f} s")
+        time.sleep(_locked_seconds(flask_app, "lockme") + 0.2)
+        ok = login("LockMe", "blue-River-42")
+        check("when the lock ends the right password works (any letter case), and the count resets",
+              ok[0] == 200 and _locked_seconds(flask_app, "lockme") == 0)
+    finally:
+        config.LOGIN_LOCK_BASE_S = old_base
+
+
+def _locked_seconds(flask_app, name):
+    return flask_app.extensions["judge"].login_guard.locked_for(name)
+
+
 def main():
     flask_app, _service = make_app()
     test_cookies_and_hsts(flask_app)
     test_behind_proxy()
     test_csrf(flask_app)
+    test_login_hardening()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} checks passed")
     return 0 if passed == len(results) else 1
