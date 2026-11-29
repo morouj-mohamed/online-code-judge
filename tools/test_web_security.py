@@ -178,6 +178,17 @@ def test_last_limits_interleaved():
           str(last["values"]))
 
 
+def test_every_verdict_has_a_sticker():
+    print("[5] Every verdict has a built-in reaction sticker (the reactions page draws one per verdict)")
+    import re
+    from judge import reactions
+    with open(os.path.join(ROOT, "static", "js", "stickers.js"), encoding="utf-8") as f:
+        stickers = set(re.findall(r"^  ([a-z_]+): \{", f.read(), re.M))
+    missing = sorted(set(reactions.VERDICT_KEYS.values()) - stickers)
+    check("stickers.js has a sticker for every key in judge/reactions.py", not missing,
+          "missing: " + ", ".join(missing) if missing else f"{len(stickers)} stickers")
+
+
 def main():
     flask_app, _service = make_app()
     test_cookies_and_hsts(flask_app)
@@ -185,6 +196,7 @@ def main():
     test_csrf(flask_app)
     test_login_hardening()
     test_last_limits_interleaved()
+    test_every_verdict_has_a_sticker()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} checks passed")
     return 0 if passed == len(results) else 1

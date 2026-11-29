@@ -80,7 +80,8 @@ export async function showReaction(verdict, { examMode = false, preview } = {}) 
     const uploads = site.reactions?.[key] || [];
     custom = uploads.length ? pick(uploads) : null;
   }
-  const builtin = STICKERS[key];
+  // A verdict without its own sticker (a new one) still gets a picture.
+  const builtin = STICKERS[key] || STICKERS.runtime_error;
   const caption = custom?.caption || pick(builtin.captions);
   const v = verdictInfo(verdict);
 

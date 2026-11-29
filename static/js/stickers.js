@@ -130,6 +130,18 @@ export const STICKERS = {
       ${word("TOO FULL!", "#c59bff")}`),
     captions: ["RLIMIT_AS said no more.", "That's a lot of bytes.", "Try freeing (or not allocating) some memory.", "The address space is full!"],
   },
+  output_limit: {
+    svg: frame("output_limit", "#5fd0e6", "#fff", "#d3f4fa", "Comic sticker: the robot is buried under a stream of printed pages. TOO MUCH!")(`
+      <g class="stk-shake" style="transform-origin: 110px 150px">${mascot({ eyes: "dizzy", mouth: "oh", arms: "wide", color: "#E3609E" })}</g>
+      <g class="stk-float">
+        <rect x="140" y="44" width="40" height="50" rx="4" fill="#fff" stroke="${INK}" stroke-width="3"/>
+        <path d="M147 56 H173 M147 64 H173 M147 72 H168 M147 80 H173" stroke="${INK}" stroke-width="2.5" stroke-linecap="round"/>
+        <rect x="34" y="58" width="34" height="42" rx="4" fill="#fff" stroke="${INK}" stroke-width="3" transform="rotate(-12 51 79)"/>
+        <path d="M40 70 H62 M40 77 H62 M40 84 H57" stroke="${INK}" stroke-width="2.5" stroke-linecap="round" transform="rotate(-12 51 79)"/>
+      </g>
+      ${word("TOO MUCH!", "#5fd0e6")}`),
+    captions: ["RLIMIT_FSIZE stopped the flood.", "16 MB of output is plenty.", "Is there a print inside a loop?", "SIGXFSZ: the output file is full."],
+  },
   runtime_error: {
     svg: frame("runtime_error", "#ff6b6b", "#fff", "#ffd0d0", "Comic sticker: the robot is dizzy with smoke above it. CRASH!")(`
       <g class="stk-shake" style="transform-origin: 110px 150px">${mascot({ eyes: "dizzy", mouth: "oh", arms: "down", color: "#EA6AA6" })}</g>

@@ -28,13 +28,13 @@ function thumb(r) {
 function render() {
   enabledBox.checked = data.enabled;
   grid.innerHTML = Object.entries(data.reactions).map(([key, items]) => {
-    const verdict = VERDICT_OF_KEY[key];
+    const verdict = VERDICT_OF_KEY[key] || key;
     return `<section class="card reaction-admin" data-key="${key}" aria-labelledby="rv-${key}">
       <header class="row-wrap"><h2 class="card-title" id="rv-${key}">${escapeHtml(verdict)}</h2><span class="spacer"></span>
         <span class="subtle">${items.length ? `${items.length} uploaded` : "built-in sticker"}</span></header>
       <ul class="reaction-items">
         <li class="reaction-item${items.length ? " is-unused" : ""}">
-          <div class="reaction-thumb">${STICKERS[key].svg}</div>
+          <div class="reaction-thumb">${(STICKERS[key] || STICKERS.runtime_error).svg}</div>
           <div class="reaction-item-text"><strong>Built-in sticker</strong>
             <span class="subtle">${items.length ? "used only when nothing is uploaded" : "in use"}</span></div>
           <button class="btn btn-ghost btn-sm js-preview" type="button" data-id="builtin">${icon("play", { size: 14 })}Preview</button>
