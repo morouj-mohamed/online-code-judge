@@ -25,6 +25,7 @@ VERDICT_KEYS = {
     "Wrong Answer": "wrong_answer",
     "Time Limit Exceeded": "time_limit",
     "Memory Limit Exceeded": "memory_limit",
+    "Output Limit Exceeded": "output_limit",
     "Runtime Error": "runtime_error",
     "Compilation Error": "compilation_error",
 }

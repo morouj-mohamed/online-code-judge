@@ -153,7 +153,7 @@ def public_message(status, message, failed_test=None):
         line = re.match(r"line (\d+)[:,]", body)
         detail = f" (first difference on line {line.group(1)})" if line else ""
         return f"{where}: output differs from the expected answer{detail}"
-    if status in (config.TIME_LIMIT_EXCEEDED, config.MEMORY_LIMIT_EXCEEDED):
+    if status in (config.TIME_LIMIT_EXCEEDED, config.MEMORY_LIMIT_EXCEEDED, config.OUTPUT_LIMIT_EXCEEDED):
         # These messages are built only from numbers the kernel measured.
         return f"{where}: {body}"
     if status == config.RUNTIME_ERROR:

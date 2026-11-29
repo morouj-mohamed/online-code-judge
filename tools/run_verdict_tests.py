@@ -33,6 +33,7 @@ REFERENCE_DIR = os.path.join(config.BASE_DIR, "tools", "reference")
 A, WA, TLE, MLE, RE, CE = (config.ACCEPTED, config.WRONG_ANSWER, config.TIME_LIMIT_EXCEEDED,
                            config.MEMORY_LIMIT_EXCEEDED, config.RUNTIME_ERROR,
                            config.COMPILATION_ERROR)
+OLE = config.OUTPUT_LIMIT_EXCEEDED
 
 # (file in tests/, language, expected verdict, expected failing test or None,
 #  text that must appear in the final message or "")
@@ -45,7 +46,9 @@ VERDICT_CASES = [
     ("segfault.c",          "c",      RE,  1,    "SIGSEGV"),
     ("divide_by_zero.c",    "c",      RE,  1,    "SIGFPE"),
     ("fork_bomb.c",         "c",      TLE, 1,    ""),
-    ("file_write_bomb.c",   "c",      RE,  1,    "SIGXFSZ"),
+    ("file_write_bomb.c",   "c",      RE,  1,    "SIGXFSZ"),   # a file of its own: still RE
+    ("huge_output.c",       "c",      OLE, 1,    "SIGXFSZ"),   # stdout: Output Limit Exceeded
+    ("huge_output.py",      "python", OLE, 1,    "EFBIG"),
     ("network_blocked.c",   "c",      A,   None, ""),
     ("compile_error.cpp",   "cpp",    CE,  None, "undefined_function"),
     ("correct.py",          "python", A,   None, ""),

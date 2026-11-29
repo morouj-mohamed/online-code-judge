@@ -139,6 +139,7 @@ flowchart LR
 | **Wrong Answer** | the output differs (the message says the first differing line; hidden test data is never shown) |
 | **Time Limit Exceeded** | CPU time over the limit (`SIGXCPU`, or the measured time), or the wall-clock watchdog fired (`SIGKILL`) |
 | **Memory Limit Exceeded** | the program ran out of address space (`RLIMIT_AS`) or its peak memory passed the limit |
+| **Output Limit Exceeded** | stdout (or stderr) reached 16 MB: they are files, so `RLIMIT_FSIZE` stops the write that would pass it (`SIGXFSZ`, or `EFBIG` when the program ignores that signal, as Python does). A file the program creates itself and fills is still a Runtime Error |
 | **Runtime Error** | killed by a signal (`SIGSEGV`, `SIGFPE`, `SIGABRT`…) or a non-zero exit code |
 | **Compilation Error** | the compiler failed; its output is shown |
 

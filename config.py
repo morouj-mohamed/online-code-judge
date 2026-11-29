@@ -34,6 +34,7 @@ ACCEPTED = "Accepted"
 WRONG_ANSWER = "Wrong Answer"
 TIME_LIMIT_EXCEEDED = "Time Limit Exceeded"
 MEMORY_LIMIT_EXCEEDED = "Memory Limit Exceeded"
+OUTPUT_LIMIT_EXCEEDED = "Output Limit Exceeded"
 RUNTIME_ERROR = "Runtime Error"
 COMPILATION_ERROR = "Compilation Error"
 
@@ -68,6 +69,10 @@ NPROC_LIMIT = 32
 NOFILE_LIMIT = 64
 # RLIMIT_FSIZE: the biggest file (including stdout) a program may write.
 FSIZE_LIMIT_MB = 16
+# Output Limit Exceeded: a program whose stdout (or stderr) reaches this size.
+# The kernel enforces it: RLIMIT_FSIZE above is the same number, so the write
+# that would pass it fails (SIGXFSZ, or EFBIG if the signal is ignored).
+OUTPUT_LIMIT_MB = FSIZE_LIMIT_MB
 
 # The watchdog kills the process group when the *wall clock* passes
 #     effective_time_limit * WATCHDOG_WALL_FACTOR + WATCHDOG_EXTRA_S

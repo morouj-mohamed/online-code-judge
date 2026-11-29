@@ -274,6 +274,7 @@ button.chip[aria-pressed="true"] {
 [data-verdict="wa"] { --vc: var(--v-wa); }
 [data-verdict="tle"] { --vc: var(--v-tle); }
 [data-verdict="mle"] { --vc: var(--v-mle); }
+[data-verdict="ole"] { --vc: var(--v-ole); }
 [data-verdict="re"] { --vc: var(--v-re); }
 [data-verdict="ce"] { --vc: var(--v-ce); }
 [data-verdict="pending"] { --vc: var(--v-pending); }

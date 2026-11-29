@@ -1212,7 +1212,7 @@ def _memory_exhausted(result, mem_kb, eff, as_limit_kb, stderr_head):
     return False, ""
 
 
-def classify_run(result, eff, as_limit_kb, mem_kb, stderr_head):
+def classify_run(result, eff, as_limit_kb, mem_kb, stderr_head, output_bytes=0):
     """
     Turn the raw facts about a finished run into (verdict, message).
     Returns (None, "") when the program ran fine and only its output remains
@@ -1226,6 +1226,18 @@ def classify_run(result, eff, as_limit_kb, mem_kb, stderr_head):
         if result["exec_errno"] == errno.ENOMEM:
             return config.MEMORY_LIMIT_EXCEEDED, "program could not be loaded: its static memory exceeds the limit"
         raise SandboxError(f"execve failed: {os.strerror(result['exec_errno'])}")
+
+    # 0b. Output Limit Exceeded. stdout and stderr are files, so RLIMIT_FSIZE
+    #     stops them at OUTPUT_LIMIT_MB: the write that would pass it fails,
+    #     with SIGXFSZ (default: the program dies) or, if the program ignores
+    #     that signal (Python does), with errno EFBIG. Either way the file is
+    #     now full, which is what we check, before anything else: a program
+    #     that floods its output and then crashes or loops is OLE first.
+    limit = config.OUTPUT_LIMIT_MB * 1024 * 1024
+    if output_bytes >= limit:
+        how = "SIGXFSZ" if result["signal"] == signal.SIGXFSZ else "the write failed with EFBIG"
+        return (config.OUTPUT_LIMIT_EXCEEDED,
+                f"printed {config.OUTPUT_LIMIT_MB} MB, the output limit; RLIMIT_FSIZE stopped it ({how})")
 
     # 1. The watchdog had to kill it: the whole group used too much CPU
     #    (e.g. a fork bomb: many processes, each under its own RLIMIT_CPU) ...
@@ -1543,7 +1555,8 @@ class Sandbox:
         with open(stdout_path, "rb") as f:
             stdout_head = f.read(STDOUT_HEAD_BYTES)
         mem_kb, mem_source = _measured_memory(result, floor_kb)
-        verdict, message = classify_run(result, self.eff, as_limit_kb, mem_kb, stderr_head)
+        output_bytes = max(os.path.getsize(stdout_path), os.path.getsize(stderr_path))
+        verdict, message = classify_run(result, self.eff, as_limit_kb, mem_kb, stderr_head, output_bytes)
         if verdict is None:
             comparison = compare_outputs(expected_path, stdout_path, checker)
             if comparison["equal"]:
