@@ -21,6 +21,9 @@ jobs:
       - name: Verdicts (every kind of program + the reference solutions of all problems)
         run: docker compose run --rm judge python3 tools/run_verdict_tests.py --reference
 
+      - name: seccomp denylist, one check per system call
+        run: docker compose run --rm judge python3 tools/test_seccomp.py
+
       - name: Concurrency (worker pool, bounded queue, no zombies)
         run: docker compose run --rm judge python3 tools/test_concurrency.py
 
