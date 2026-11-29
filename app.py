@@ -732,16 +732,31 @@ def create_app(service=None):
         """
         Cross-site request forgery (CSRF) protection. A page on another site
         could make the browser send a POST here with our cookies attached.
-        Browsers add an Origin header to such requests, so any state-changing
-        request whose Origin is not this very server is refused.
+        Every state-changing request must PROVE it comes from this site:
+          1. Origin present: it must be this server (and "null" is refused:
+             sandboxed frames and some redirects send it).
+          2. No Origin (very old browsers, some privacy tools): the Referer
+             must be a page of this server.
+          3. Neither: refused. Before, a request without Origin was let
+             through, so a client that could drop the header bypassed the check.
+        Command-line tools must send an Origin header too (the test tools do).
         """
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return None
         origin = request.headers.get("Origin")
-        # Compare host:port only: the same server answers on http:// and https://.
-        if origin and origin.split("://", 1)[-1].rstrip("/") != request.host:
+        if origin is not None:
+            # Compare host:port only: the same server answers on http:// and https://.
+            if origin == "null" or origin.split("://", 1)[-1].rstrip("/") != request.host:
+                raise ApiError(403, "bad_origin", "cross-site requests are not allowed")
+            return None
+        referer = request.headers.get("Referer")
+        if referer:
+            parts = referer.split("://", 1)
+            if len(parts) == 2 and parts[1].split("/", 1)[0] == request.host:
+                return None
             raise ApiError(403, "bad_origin", "cross-site requests are not allowed")
-        return None
+        raise ApiError(403, "missing_origin", "this request has no Origin or Referer header; "
+                                              "send Origin: <this site> (browsers do it by themselves)")
 
     @app.before_request
     def upload_limit():

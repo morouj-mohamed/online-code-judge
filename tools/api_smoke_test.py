@@ -87,6 +87,9 @@ class Client:
                 timeout=60, headers=None):
         data = None
         headers = dict(headers or {})
+        if method not in ("GET", "HEAD"):
+            # Browsers send it on every POST; the server refuses one without it (CSRF).
+            headers.setdefault("Origin", self.base)
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = content_type

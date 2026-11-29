@@ -184,7 +184,7 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   same answer whether or not the account exists, and sends at most 3 emails an hour to one account. A reset
   logs the account out everywhere. The email is shown only to its owner and the admins.
 - Passwords: salted scrypt hashes; login tokens stored as SHA-256; `HttpOnly` cookies; rate limits on login,
-  submit and sample runs; Origin check on every state-changing request; strict Content-Security-Policy
+  submit and sample runs; CSRF check on every state-changing request (its `Origin` must be this site; without `Origin`, its `Referer` must be; with neither it is refused, as is `Origin: null`); strict Content-Security-Policy
   (`script-src 'self'`); uploads are type-checked from their bytes (no SVG/HTML).
 
 ## Known limitations

@@ -52,7 +52,7 @@ def admin_login(base):
     for command in ("create-admin", "set-password", "promote"):
         subprocess.run([sys.executable, script, command, "streams-admin"], env=env, capture_output=True, check=False)
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    req = urllib.request.Request(base + "/api/auth/login", headers={"Content-Type": "application/json"},
+    req = urllib.request.Request(base + "/api/auth/login", headers={"Content-Type": "application/json", "Origin": base},
                                  data=json.dumps({"username": "streams-admin", "password": password}).encode())
     opener.open(req, timeout=30).read()
     return opener
@@ -143,7 +143,7 @@ def main():
         code = "a, b = map(int, input().split())\nprint(a + b)\n"
         req = urllib.request.Request(args.base + "/api/run-sample",
                                      data=json.dumps({"problem": "sum-two", "language": "python", "code": code}).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", "Origin": args.base})
         t1 = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
