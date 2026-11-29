@@ -340,6 +340,39 @@ the site, so nobody on the network can downgrade a student to HTTP and read thei
 for `localhost` or an IP address. Without `JUDGE_TRUSTED_PROXIES`, a forged `X-Forwarded-Proto` header is
 ignored. `tools/test_web_security.py` checks all of this.
 
+## Production with Docker
+
+`docker-compose.yml` is for **development**: it bind-mounts the source folder (`.:/app`), so editing a file on
+your computer changes the running judge at once. On a server, that same mount means anything that can write the
+folder changes the judge. Use **`docker-compose.prod.yml`** instead:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml exec judge python3 tools/manage_users.py create-admin teacher
+```
+
+| | development | production |
+|---|---|---|
+| Code | bind mount of the source folder | baked into the image at build time |
+| Root file system | writable | **read-only** (`read_only: true`) |
+| Writable | everything | `/data` (database, TLS key, reactions), `/app/problems` (problems made in the UI), `/var/cache/judge-toolchain` (compiler jail), `/tmp` (sandboxes, in RAM) |
+| Proxy | none | `JUDGE_TRUSTED_PROXIES=1` (Caddy or nginx in front) |
+| Restart | manual | `unless-stopped` |
+
+`.dockerignore` keeps `.git`, `.env` (the SMTP password), local databases and TLS keys out of the image. Without
+it, `COPY . /app` put them in. CI builds and runs this file too: it checks there is no `.git` or `.env` in the
+image and that `/app` is read-only, then runs the verdict and API tests inside it.
+
+**What is still root, and why.** The judge process runs as root **inside** the container, because the sandbox
+needs a few privileged calls: `chroot()` (`CAP_SYS_CHROOT`), `setresuid()`/`setresgid()`/`setgroups()`
+(`CAP_SETUID`, `CAP_SETGID`), giving the jail folders to the sandbox user (`CAP_CHOWN`), killing a process group
+that belongs to another uid (`CAP_KILL`), and deleting what that uid left behind (`CAP_DAC_OVERRIDE`,
+`CAP_FOWNER`). **Every other capability is dropped** (`cap_drop: ALL`), `no-new-privileges` is set, and the
+students' programs never run as root: each child gives up root with `setresuid()` before `execve()`, and the judge
+checks that it cannot get root back. Root inside the container is still uid 0 on the host kernel; for a stronger
+setup, run Docker in **rootless mode** or with **user-namespace remapping** (`userns-remap`), so that uid 0 in
+the container is an ordinary user on the host.
+
 ## Putting it on a server
 
 - A Linux VPS with Docker (the judge needs `chroot`/`setuid`, which serverless or "platform" hosting

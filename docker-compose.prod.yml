@@ -1,0 +1,73 @@
+# Production: the judge on a server, behind Caddy or nginx with HTTPS
+# (README "Running behind HTTPS" and "Production with Docker").
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker compose -f docker-compose.prod.yml exec judge python3 tools/manage_users.py create-admin teacher
+#
+# Differences from docker-compose.yml (development):
+#   * NO bind mount of the source folder (.:/app). The code is the code baked
+#     into the image at build time; nothing on the host can change it at run time.
+#   * The container's file system is READ-ONLY. Only these are writable:
+#       /data                      database, TLS key, reactions, outbox (volume)
+#       /app/problems              problems created in the admin UI (volume,
+#                                  filled from the image the first time)
+#       /var/cache/judge-toolchain the compiler's chroot jail, built once (volume)
+#       /tmp                       every sandbox, in RAM (tmpfs)
+#   * restart: unless-stopped, and JUDGE_TRUSTED_PROXIES=1 (a proxy is in front).
+#
+# What is still root, and why: the judge process. chroot() needs
+# CAP_SYS_CHROOT, setresuid()/setresgid() need CAP_SETUID/CAP_SETGID, giving the
+# jail folders to the sandbox user needs CAP_CHOWN, and killing a process group
+# of another uid needs CAP_KILL. Every OTHER capability is dropped, and
+# no-new-privileges is set. The students' programs never run as root: each
+# child gives up root (setresuid) before execve().
+services:
+  judge:
+    build: .
+    image: online-code-judge
+    restart: unless-stopped
+    read_only: true
+    environment:
+      JUDGE_DB: /data/judge.sqlite3
+      # Inside the volume: the jail is built next to its final place, then renamed.
+      JUDGE_TOOLCHAIN_DIR: /var/cache/judge-toolchain/jail
+      JUDGE_HOST: 0.0.0.0
+      JUDGE_PORT: "5000"
+      JUDGE_TRUSTED_PROXIES: "${JUDGE_TRUSTED_PROXIES:-1}"
+      JUDGE_EXAMS: "${JUDGE_EXAMS:-0}"
+      JUDGE_ALLOW_SIGNUP: "${JUDGE_ALLOW_SIGNUP:-1}"
+      JUDGE_SMTP_HOST: "${JUDGE_SMTP_HOST:-}"
+      JUDGE_SMTP_PORT: "${JUDGE_SMTP_PORT:-587}"
+      JUDGE_SMTP_SECURITY: "${JUDGE_SMTP_SECURITY:-starttls}"
+      JUDGE_SMTP_USER: "${JUDGE_SMTP_USER:-}"
+      JUDGE_SMTP_PASSWORD: "${JUDGE_SMTP_PASSWORD:-}"
+      JUDGE_MAIL_FROM: "${JUDGE_MAIL_FROM:-}"
+      JUDGE_PUBLIC_URL: "${JUDGE_PUBLIC_URL:-}"
+    volumes:
+      - judge-data:/data
+      - judge-problems:/app/problems
+      - judge-toolchain:/var/cache/judge-toolchain
+    tmpfs:
+      - /tmp:exec,mode=1777,size=1g
+    ports:
+      - "127.0.0.1:5000:5000"   # only the proxy on this machine reaches it
+    init: true
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 2048
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=5).status == 200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+    stop_grace_period: 40s
+    command: ["python3", "app.py"]
+
+volumes:
+  judge-data:
+  judge-problems:
+  judge-toolchain:
