@@ -19,6 +19,11 @@ PROBLEMS_DIR = os.environ.get("JUDGE_PROBLEMS_DIR", os.path.join(BASE_DIR, "prob
 
 # Every submission gets its own private temp directory under this folder.
 TMP_ROOT = os.environ.get("JUDGE_TMP_ROOT", tempfile.gettempdir())
+# The compiler's chroot jail: a copy of gcc/g++ and their files (about 200 MB),
+# built once. On disk, not in TMP_ROOT (a RAM disk in Docker).
+TOOLCHAIN_DIR = os.environ.get("JUDGE_TOOLCHAIN_DIR",
+                               "/var/cache/judge-toolchain" if os.geteuid() == 0
+                               else os.path.join(TMP_ROOT, f"judge-toolchain-{os.getuid()}"))
 
 # ----------------------------------------------------------------------------
 # Verdicts (the only strings the judge is allowed to return)

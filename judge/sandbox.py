@@ -674,6 +674,128 @@ def _link_tree(cache, root):
 
 
 # ============================================================================
+# The compiler's own jail: a read-only copy of the C/C++ toolchain
+# ============================================================================
+# The compiler reads untrusted text, and the preprocessor opens any file it is
+# told to: `#include "/app/problems/x/tests/5.in"` printed a HIDDEN test in the
+# Compilation Error message, and the database could be read the same way. So
+# gcc/g++ run chrooted too, in a copy of only what they need: the drivers, cc1,
+# cc1plus, as, ld, the headers, the static libraries, and their shared
+# libraries. It is built once (on disk, not in the tmpfs, because it is about
+# 200 MB), owned by root and read-only for the sandbox users; every compile
+# gets its own private folder /build/<random> inside it.
+_TOOLCHAIN_LOCK = threading.Lock()
+_TOOLCHAIN_FORMAT = "2"   # bump when the list of copied files changes
+
+
+def _toolchain_cache():
+    """Build (once) and return the toolchain jail directory. Thread-safe."""
+    with _TOOLCHAIN_LOCK:
+        return _build_toolchain_cache()
+
+
+def _shared_libs(paths):
+    """Shared libraries (and the loader) that the ELF files in `paths` need, from ldd."""
+    ldd = shutil.which("ldd")
+    if ldd is None:
+        raise SandboxError("ldd not found: cannot build a chroot runtime")
+    libs = set()
+    for chunk in range(0, len(paths), 50):
+        for line in _capture([ldd] + paths[chunk:chunk + 50]).splitlines():
+            m = re.search(r"(/\S+)\s+\(0x", line)
+            if m and os.path.exists(m.group(1)):
+                libs.add(m.group(1))
+    return libs
+
+
+def _is_elf(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def _build_toolchain_cache():
+    gcc, gxx = shutil.which("gcc"), shutil.which("g++")
+    if gcc is None or gxx is None:
+        raise SandboxError("gcc/g++ not found: cannot build the compiler jail")
+    stamp = f"{_TOOLCHAIN_FORMAT}\n{os.path.realpath(gcc)}\n{os.stat(os.path.realpath(gcc)).st_mtime_ns}\n"
+    final = config.TOOLCHAIN_DIR
+    marker = os.path.join(final, ".complete")
+    try:
+        with open(marker) as f:
+            if f.read() == stamp:
+                return final
+    except OSError:
+        pass
+
+    parent = os.path.dirname(final.rstrip("/"))
+    os.makedirs(parent, exist_ok=True)
+    building = tempfile.mkdtemp(prefix=os.path.basename(final) + ".build-", dir=parent)
+    try:
+        def prog(name):
+            out = _capture([gcc, f"-print-prog-name={name}"]).strip()
+            return out if os.path.isabs(out) else shutil.which(out)
+
+        # Programs, at the path gcc looks for them (drivers and binutils are
+        # symlinks on Ubuntu: the jail gets the real file under the usual name).
+        programs = {"/usr/bin/gcc": gcc, "/usr/bin/g++": gxx, "/usr/bin/as": prog("as"), "/usr/bin/ld": prog("ld")}
+        for at, src in programs.items():
+            if src is None:
+                raise SandboxError(f"cannot find {os.path.basename(at)} for the compiler jail")
+            _copy_into(building, at, source=os.path.realpath(src))
+        # cc1, cc1plus, collect2, the LTO plugin... (not lto1: no -flto here)
+        libexec = os.path.dirname(prog("cc1"))
+        libgcc_dir = os.path.dirname(_capture([gcc, "-print-libgcc-file-name"]).strip())
+        trees = [libexec, libgcc_dir, "/usr/include"]
+        for top in trees:
+            for dirpath, _dirs, files in os.walk(top, followlinks=True):
+                for name in files:
+                    path = os.path.join(dirpath, name)
+                    if name in ("lto1", "lto-dump") or not os.path.isfile(path):
+                        continue
+                    _copy_into(building, path, source=os.path.realpath(path))
+        # glibc and libstdc++ for static linking: start files and archives
+        # (libm.a is a small linker script naming libm-X.a and libmvec.a).
+        # Only glibc's own files (package libc6-dev), not every .a on the
+        # system; without dpkg, every .a/.o of the multiarch folder.
+        multiarch = _capture([gcc, "-print-multiarch"]).strip() or "x86_64-linux-gnu"
+        libdir = f"/usr/lib/{multiarch}"
+        dpkg = shutil.which("dpkg-query")
+        listed = _capture([dpkg, "-L", "libc6-dev"]).split() if dpkg else []
+        wanted = [p for p in listed if p.endswith((".a", ".o"))]
+        if not wanted and os.path.isdir(libdir):
+            wanted = [os.path.join(libdir, n) for n in os.listdir(libdir) if n.endswith((".a", ".o"))]
+        for path in wanted:
+            if os.path.isfile(path):
+                # /lib is a link to /usr/lib on merged-/usr systems: one copy, under /usr/lib.
+                real = os.path.realpath(path)
+                _copy_into(building, real if real.startswith("/usr/") else path, source=real)
+        # Shared libraries of every program in the jail (and the loader).
+        elves = sorted(p for p in (os.path.join(dp, n) for dp, _d, fs in os.walk(building) for n in fs)
+                       if _is_elf(p) and os.access(p, os.X_OK))
+        host_paths = [os.path.join("/", os.path.relpath(p, building)) for p in elves]
+        for lib in _shared_libs([os.path.realpath(p) if os.path.exists(p) else p for p in host_paths]
+                                + [os.path.realpath(src) for src in programs.values()]):
+            _copy_into(building, lib)
+        # Where each compile gets its private folder: enterable, not listable.
+        os.mkdir(os.path.join(building, "build"), 0o711)
+        for dirpath, dirnames, filenames in os.walk(building):
+            os.chmod(dirpath, 0o711 if os.path.basename(dirpath) == "build" else 0o755)
+        with open(os.path.join(building, ".complete"), "w") as f:
+            f.write(stamp)
+        os.chmod(building, 0o755)
+        if os.path.isdir(final):
+            shutil.rmtree(final, ignore_errors=True)
+        os.rename(building, final)
+        return final
+    except BaseException:
+        shutil.rmtree(building, ignore_errors=True)
+        raise
+
+
+# ============================================================================
 # The child side of fork()
 # ============================================================================
 def _close_inherited_fds(keep):
@@ -1184,6 +1306,7 @@ class Sandbox:
         self.subreaper = _become_subreaper()
         self.eff = config.effective_limits(language, time_limit_ms, memory_limit_mb)
         self.tmp = None
+        self.compile_dir = None   # private folder inside the compiler jail
         # Each worker passes its own slot number, so user code of different
         # workers runs under different uids and their process quotas stay apart.
         self.uid_slot = uid_slot
@@ -1230,6 +1353,9 @@ class Sandbox:
 
     def cleanup(self):
         """Delete the temp directory. Safe to call twice; never raises."""
+        if self.compile_dir is not None:
+            shutil.rmtree(self.compile_dir, ignore_errors=True)
+            self.compile_dir = None
         if self.tmp is None:
             return
         path, self.tmp = self.tmp, None
@@ -1271,7 +1397,20 @@ class Sandbox:
         compiler = shutil.which(argv[0])
         if compiler is None:
             raise SandboxError(f"compiler not found: {argv[0]}")
-        argv[0] = compiler
+        build_host, build_seen, jail = self.build_dir, self.build_dir, None
+        if self.iso.chroot:
+            # Compile inside the toolchain jail: the preprocessor can only open
+            # the toolchain and this submission's own folder (see _toolchain_cache).
+            jail = _toolchain_cache()
+            build_host = tempfile.mkdtemp(prefix="c-", dir=os.path.join(jail, "build"))
+            self.compile_dir = build_host
+            self._chown(build_host)
+            build_seen = "/build/" + os.path.basename(build_host)
+            shutil.copyfile(source_path, os.path.join(build_host, lang["source_name"]))
+            self._chown(os.path.join(build_host, lang["source_name"]))
+            argv[0] = "/usr/bin/" + os.path.basename(argv[0])
+        else:
+            argv[0] = compiler
         out_path = os.path.join(self.io_dir, "compile.out")
         err_path = os.path.join(self.io_dir, "compile.err")
         self.events.emit("compile_start", command=" ".join([os.path.basename(argv[0])] + argv[1:]))
@@ -1288,8 +1427,8 @@ class Sandbox:
                 # processes than any small limit would allow.
             },
             wall_limit_s=config.COMPILE_TIME_LIMIT_S,
-            cwd=self.build_dir, chroot_dir=None, creds=self._creds,
-            env={"PATH": "/usr/bin:/bin", "TMPDIR": self.build_dir, "HOME": self.build_dir, "LANG": "C"},
+            cwd=build_seen, chroot_dir=jail, creds=self._creds,
+            env={"PATH": "/usr/bin:/bin", "TMPDIR": build_seen, "HOME": build_seen, "LANG": "C"},
             no_network=self.iso.no_network,
         )
         time_ms = round(result["wall_s"] * 1000)
@@ -1297,7 +1436,7 @@ class Sandbox:
         def read_text(path):
             with open(path, "rb") as f:
                 data = f.read(config.COMPILE_MESSAGE_MAX_CHARS * 4)
-            text = data.decode("utf-8", errors="replace").replace(self.build_dir + "/", "")
+            text = data.decode("utf-8", errors="replace").replace(build_seen + "/", "")
             return text[:config.COMPILE_MESSAGE_MAX_CHARS]
 
         if result["exec_errno"] is not None:
@@ -1313,7 +1452,7 @@ class Sandbox:
             return {"ok": False, "time_ms": time_ms, "skipped": False,
                     "message": read_text(err_path) or "The compiler failed without a message"}
 
-        built = os.path.join(self.build_dir, "prog")
+        built = os.path.join(build_host, "prog")
         if not os.path.isfile(built):
             return {"ok": False, "time_ms": time_ms, "skipped": False,
                     "message": "The compiler produced no program"}

@@ -19,6 +19,7 @@ Exit status: 0 if every row passed, 1 otherwise.
 import argparse
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -79,6 +80,9 @@ def run_case(path, language, problem):
     leftover = temp_dirs() - before
     if leftover:
         problems.append(f"temp dir not deleted: {sorted(leftover)[0]}")
+    jail_build = os.path.join(config.TOOLCHAIN_DIR, "build")
+    if os.path.isdir(jail_build) and os.listdir(jail_build):
+        problems.append(f"compile folder not deleted in {jail_build}")
     return result, problems
 
 
@@ -115,6 +119,16 @@ def main():
     for filename, language, expected, expected_test, needle in VERDICT_CASES:
         record(filename, language, "sum-two", os.path.join(TESTS_DIR, filename),
                expected, expected_test, needle)
+
+    # The compiler runs chrooted in its own toolchain jail, so #include of a
+    # hidden test (absolute path, as on this machine) must find nothing.
+    if iso.chroot:
+        hidden = os.path.join(config.PROBLEMS_DIR, "sum-two", "tests", "5.in")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "include_hidden_test.c")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f'int main(void) {{\n    const char *leak =\n#include "{hidden}"\n    ;\n    return 0;\n}}\n')
+            record("include_hidden_test.c", "c", "sum-two", path, CE, None, "No such file")
 
     if args.reference:
         for slug in REFERENCE_PROBLEMS:
