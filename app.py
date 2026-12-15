@@ -23,7 +23,9 @@ Endpoints (all JSON; errors are {"error": {"code": ..., "message": ...}})
     GET  /api/submissions              this session's recent submissions (?limit=)
     GET  /api/submissions/<id>         one of this session's submissions (+ per-test results, ?events=1)
     GET  /api/stream                   Server-Sent Events (?submission=<id>&since=<seq>&types=a,b)
-    GET  /api/inspector/state          workers, queue, isolation level, last rlimits
+    GET  /api/inspector/state          workers, queue, isolation level, last rlimits (admins only)
+    GET  /api/judge/status             public counts: online, workers, busy, queued
+    POST /api/auth/forgot | /reset | /email   password reset by email (when mail is set up)
     POST /api/inspector/stress         fires 20 submissions at the pool
     POST /api/submissions/<id>/sample-run   re-run one of YOUR submissions on the
                                        public sample and get its real output (for a diff)
@@ -1158,7 +1160,8 @@ def create_app(service=None):
             "GET /api/problems", "GET /api/problems/<slug>", "POST /api/submit",
             "POST /api/run-sample", "GET /api/submissions", "GET /api/submissions/<id>",
             "POST /api/submissions/<id>/sample-run", "GET /api/stream",
-            "GET /api/inspector/state", "POST /api/inspector/stress"]})
+            "GET /api/inspector/state", "POST /api/inspector/stress", "GET /api/judge/status",
+            "POST /api/auth/forgot", "POST /api/auth/reset", "POST /api/auth/email"]})
 
     @app.get("/api/problems")
     def problems():

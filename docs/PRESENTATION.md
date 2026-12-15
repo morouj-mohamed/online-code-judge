@@ -14,10 +14,11 @@ Accepted ولا Wrong Answer ولا Time Limit ... إلخ.
 المشكلة اللي بيحلها المشروع مشكلة OS بحتة: **إزاي أشغّل كود غريب مش واثقة فيه على السيرفر بتاعي بأمان؟**
 البرنامج ممكن يعمل loop لا نهائي، أو ياكل الذاكرة كلها، أو يعمل fork bomb، أو يحاول يقرأ ملفات السيرفر.
 الحل: كل تشغيل بيبقى **process منفصل** معزول بأدوات نظام التشغيل نفسها:
-`fork()` و `execve()` و `setrlimit()` و `chroot()` و `setuid()` و signals و `wait4()`.
+`fork()` و `execve()` و `setrlimit()` و `chroot()` و `setuid()` و **seccomp** و signals و `wait4()`.
 
 وفيه صفحة اسمها **OS Inspector** بتعرض الحاجات دي وهي بتحصل **live** من الـ judge الحقيقي:
 الـ threads، والـ queue بالـ semaphores، ودورة حياة كل process، والـ signal اللي موّته.
+الـ Inspector **للمدرس بس** (فيه PIDs و UIDs وإعدادات الحماية)، والطالب له صفحة **Status** مبسطة.
 
 ---
 
@@ -36,7 +37,8 @@ Accepted ولا Wrong Answer ولا Time Limit ... إلخ.
 | **Scheduling / fairness** | الـ `RLIMIT_CPU` بيتحسب **لكل process لوحده**، فـ fork bomb من 32 process كان بياكل 8.5 ثانية CPU ويجوّع برامج الطلبة التانيين. الـ watchdog دلوقتي بيجمع CPU **كل الـ group** من `/proc/<pid>/stat` ويقتله لما يعدي نصيبه → بقى 1.7 ثانية بس | `_group_cpu_s()` |
 | **Memory** | `RLIMIT_AS` بيحدد الـ virtual memory. الذاكرة الحقيقية = RSS. فيه مشكلة ذكية: `ru_maxrss` بيحسب كمان نسخة الـ judge اللي كانت قبل `execve()`، فالـ judge بيقيس الـ "floor" ده ويقرا `VmHWM` من `/proc/<pid>/status` عشان يطلع ذاكرة البرنامج نفسه | `_measured_memory()`، `_read_vm()` |
 | **File descriptors** | `dup2()` بيوصّل 0/1/2 (stdin/stdout/stderr) بملفات الـ test، وكل الـ file descriptors التانية اللي ورثها من الأب بتتقفل | `_close_inherited_fds()` |
-| **File system / isolation** | `chroot()` بيخلي فولدر صغير هو الـ `/` بالنسبة للبرنامج، فمايشوفش ملفات السيرفر. الـ jail بتاع Python معمول بـ **hard links** (اسم تاني لنفس الـ inode، مايكلفش مساحة) | `Sandbox._create_dirs()`، `_link_tree()` |
+| **File system / isolation** | `chroot()` بيخلي فولدر صغير هو الـ `/` بالنسبة للبرنامج، فمايشوفش ملفات السيرفر. الـ jail بتاع Python معمول بـ **hard links** (اسم تاني لنفس الـ inode، مايكلفش مساحة). و**الـ compiler نفسه** (gcc/g++) بيشتغل في chroot تاني فيه أدوات الـ compile بس، عشان `#include "/app/problems/.../5.in"` كان بيطبع الـ test المخفي في رسالة الـ Compilation Error | `Sandbox._create_dirs()`، `_link_tree()`، `_build_toolchain_cache()` |
+| **System calls (seccomp)** | فلتر BPF الـ kernel بيشغّله على **كل system call**: `socket()` ممنوع (مفيش نت)، و `ptrace` و `mount` و `unshare` و `bpf` و `personality`... ممنوعين بـ `EPERM`، و `clone` بـ namespace ممنوع. الـ `fork` والـ threads لسه شغالين | `_build_seccomp_filter()`، `tools/test_seccomp.py` |
 | **Users & permissions** | بعد الـ chroot، الـ child بيتنازل عن الـ root نهائياً بـ `setgroups` و `setresgid` و `setresuid` لـ uid عادي (20000 + رقم الـ worker) | `_child_main()` |
 | **IPC – pipes** | الـ child بيكلم الأب عن طريق **pipe عليه close-on-exec**: بيكتب سطر لكل خطوة، ولما `execve()` ينجح الـ kernel بيقفل الـ pipe لوحده، فالأب يقرا EOF ويعرف إن البرنامج بدأ فعلاً | `say()` جوه `_child_main()` |
 | **IPC – producer/consumer** | الـ web server بيحط الـ submissions في **bounded buffer** والـ workers بياخدوا منه | `judge/queue.py` |
@@ -44,7 +46,8 @@ Accepted ولا Wrong Answer ولا Time Limit ... إلخ.
 | **Synchronization** | الـ queue = **2 counting semaphores + mutex** (`empty_slots`, `full_slots`): الـ semaphore الأول وبعدين الـ mutex، ومفيش thread بيمسك lockين مع بعض، فمفيش deadlock. وفي الداتابيز compare-and-swap (`UPDATE … WHERE status='Pending'`) عشان worker واحد بس ياخد كل submission | `BoundedQueue.put/get`، `db.claim()` |
 | **Deadlock / back-pressure** | الـ queue لما تتملي (100) الـ producer بيستنى بدل ما الذاكرة تكبر. جربناها بـ 218 submission: الـ queue وصلت 100/100 بالظبط ومحدش ضاع | `BoundedQueue.put()` |
 | **Graceful shutdown** | `Ctrl+C` أو `docker stop` (SIGTERM) → السيرفر يستنى الـ submissions اللي شغالة تخلص ويقفل في ثانيتين. ولو اتقفل فجأة، أول ما يقوم بيرجّع اللي كانت شغالة للـ queue ("re-queued after restart") | `app.py`، `db.recover_interrupted()` |
-| **Kernel capabilities** | الـ Docker container شايل **كل** الـ capabilities ورجّع 7 بس محتاجهم (`SYS_CHROOT, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER`) + `no-new-privileges` + `pids_limit 512` | `docker-compose.yml` |
+| **Kernel capabilities** | الـ Docker container شايل **كل** الـ capabilities ورجّع 7 بس محتاجهم (`SYS_CHROOT, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER`) + `no-new-privileges` + `pids_limit 2048`. وفي production: file system **read-only** ومن غير الكود كـ bind mount | `docker-compose.yml`، `docker-compose.prod.yml` |
+| **File descriptors limits / I/O** | عدد الصفحات المفتوحة كتير = file descriptors كتير. `select()` مايقدرش يتعامل مع fd رقمه فوق 1023، فالجادج كان بيقف عند حوالي 1000 صفحة؛ اتبدّل بـ `poll()` | `_wait_readable()` |
 
 **جملة تقوليها:** "كل الحاجات دي مش simulation؛ الـ judge بيعمل الـ system calls دي بنفسه بـ `os.fork()` و `os.execve()` و `resource.setrlimit()`... ومفيش `subprocess` خالص لكود الطالب."
 
@@ -63,7 +66,7 @@ Browser ──POST /api/submit──▶ Flask (app.py)
                      Worker thread: queue.get()           ← consumer
                      UPDATE … WHERE status='Pending'      (only one worker wins)
                                   │
-             (C/C++) compile in its own limited process
+             (C/C++) compile in its own limited process, chrooted in a copy of the toolchain
                                   │
                  for each test:  fork()
                               │ child:
@@ -72,6 +75,7 @@ Browser ──POST /api/submit──▶ Flask (app.py)
                               ├─ setrlimit(CPU, FSIZE, NOFILE, NPROC, CORE)
                               ├─ chroot(jail)             ← cannot see the server's files
                               ├─ setresuid(20000+n)       ← not root any more
+                              ├─ seccomp filter           ← no network, no dangerous syscalls
                               ├─ setrlimit(RLIMIT_AS)     ← memory limit last
                               └─ execve(program)          ← pipe closes = success
                               │ parent:
@@ -99,7 +103,7 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 | Wall clock (watchdog) | الوقت × 2 + 0.5 = 2.5 ث | `killpg(SIGKILL)` → TLE (برنامج نايم أو blocked) |
 | CPU الـ group كله | 1 ث + 0.5 | `killpg(SIGKILL)` → TLE (fork bomb) |
 | `RLIMIT_AS` | 256 MB | `malloc` يرجع NULL / `MemoryError` → MLE |
-| `RLIMIT_FSIZE` | 16 MB | `SIGXFSZ` → RE |
+| `RLIMIT_FSIZE` | 16 MB | الـ stdout وصل 16 MB → **OLE**؛ ملف تاني البرنامج عمله → `SIGXFSZ` → RE |
 | `RLIMIT_NOFILE` | 64 | `open()` يفشل بـ `EMFILE` |
 | `RLIMIT_NPROC` | 32 | `fork()` يفشل بـ `EAGAIN` |
 | `RLIMIT_CORE` | 0 | مفيش core dump |
@@ -114,6 +118,7 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 | **Wrong Answer** | الـ output مختلف. الرسالة بتقول أول سطر مختلف بس، من غير ما تكشف الـ test المخفي |
 | **Time Limit Exceeded** | `SIGXCPU`، أو الوقت المقاس أكبر من الحد، أو الـ watchdog قتله (wall clock أو CPU الـ group) |
 | **Memory Limit Exceeded** | البرنامج خلص الـ address space، أو أعلى ذاكرة استخدمها عدّت الحد |
+| **Output Limit Exceeded** | الـ stdout (أو stderr) وصل 16 MB. الـ stdout ملف، فـ `RLIMIT_FSIZE` بيوقفه: `SIGXFSZ`، أو `EFBIG` لو البرنامج متجاهل الـ signal (زي Python) |
 | **Runtime Error** | اتقتل بـ signal (`SIGSEGV`, `SIGFPE`, `SIGABRT`...) أو exit code مش صفر |
 | **Compilation Error** | الـ compiler فشل، وبيتعرض الـ output بتاعه |
 
@@ -130,14 +135,14 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 | **SQLite (WAL mode)** | ملف واحد، والـ WAL بيخلي القراية ماتستناش الكتابة |
 | **Server-Sent Events** بدل WebSockets | الاتجاه واحد (السيرفر → المتصفح)، وبيعيد الاتصال لوحده، وبيكمّل من آخر event (`Last-Event-ID`) |
 | **Vanilla JS + CodeMirror 6** | من غير build step ولا framework؛ ES modules على طول |
-| **Docker** | نفس البيئة على أي جهاز، ومعاها طبقة حماية تانية (capabilities, pids_limit) |
+| **Docker** | نفس البيئة على أي جهاز، ومعاها طبقة حماية تانية (capabilities, pids_limit). ملف للتطوير وملف تاني للـ production (read-only) |
 
 ---
 
 ## 5) الصفحات واحدة واحدة
 
 ### للطالب
-1. **Problems (الرئيسية):** قايمة المسائل، فيها بحث وفلتر بالصعوبة والـ tags. عليها chip "Judge online 0/3 workers busy queue 0" جاي live من السيرفر، والنقطة الخضرا معناها شغال. كل مسألة جنبها Solved أو Attempted. `Ctrl+K` بيفتح command palette.
+1. **Problems (الرئيسية):** قايمة المسائل، فيها بحث وفلتر بالصعوبة والـ tags. فوق فيه كارت **"The judge at work"** بيعرض الـ workers والـ queue live، و chip "Judge online 0/3 workers busy queue 0"، والنقطة الخضرا معناها شغال. كل مسألة جنبها Solved أو Attempted. `Ctrl+K` بيفتح command palette.
 2. **صفحة المسألة:** على الشمال نص المسألة (Markdown وممكن صور) والحدود. لو المسألة بالأرقام العشرية مكتوب "Numbers are accepted within 1e-6". على اليمين editor فيه templates للغات التلاتة وبيحفظ draft لوحده.
    - `Ctrl+Enter` = **Run sample**: يشغّل على الـ sample العام بس ويعرض diff.
    - `Ctrl+Shift+Enter` = **Submit**.
@@ -145,7 +150,7 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 3. **صفحة النتيجة:** الحكم كبير، الوقت والذاكرة اللي **الـ kernel قاسهم** (wait4)، مربعات الـ tests بتنور واحدة واحدة live. وفيها:
    - جدول لكل test،
    - "Sample check" فيه diff لو WA،
-   - "Under the hood": دورة حياة الـ process بالـ PID الحقيقي،
+   - "Under the hood": دورة حياة الـ process (أسماء الخطوات بس؛ الـ PIDs والأرقام للمدرس)،
    - الكود اللي اتبعت،
    - **ستيكر كوميك** للحكم (تقدري تقفليه).
 4. **Submissions:** كل اللي بعتيه، والحالة بتتغير قدامك من غير refresh.
@@ -154,12 +159,13 @@ Browser ──POST /api/submit──▶ Flask (app.py)
    - المسائل (مبتظهرش قبل البداية)،
    - **Standings** بنظام ICPC (عدد المحلول، وبعدين الـ penalty = دقيقة الحل + 20 لكل محاولة غلط)،
    - **Announcements** من المدرس توصل لكل الطلبة خلال 15 ثانية.
-6. **Exam mode:** الامتحان لازم fullscreen. أي خروج (تاب تاني، برنامج تاني، Esc) أو لصق كود كبير **بيتسجّل بالوقت**. بعد عدد خروجات معين الامتحان **بيتقفل من السيرفر** (مش من المتصفح، فمحدش يقدر يتحايل عليه)، لحد ما المدرس يدوس Unlock.
-7. **Account:** تغيير الباسورد. الأجهزة التانية بتعمل Log out.
+6. **Status:** صفحة عامة: كام submission مستني في الـ queue، وكام worker شغال، وخطوات الـ submission **بتاعك أنت** (fork → … → wait4) من غير أي أرقام حساسة.
+7. **Exam mode** (بيشتغل بـ `JUDGE_EXAMS=1`؛ الموقع افتراضياً للتدريب): الامتحان لازم fullscreen. أي خروج (تاب تاني، برنامج تاني، Esc) أو لصق كود كبير **بيتسجّل بالوقت**. بعد عدد خروجات معين الامتحان **بيتقفل من السيرفر** (مش من المتصفح، فمحدش يقدر يتحايل عليه)، لحد ما المدرس يدوس Unlock.
+8. **Account:** تغيير الباسورد (الأجهزة التانية بتعمل Log out)، وإيميل اختياري لـ **Forgot password** (رابط بيشتغل مرة واحدة لمدة 30 دقيقة، لو الإيميل متجهّز على السيرفر).
 
 ### للمدرس (Admin)
-8. **Admin → Problems:** المسائل كلها (Hidden أو Published وهل اتراجعت).
-9. **تعديل مسألة:**
+9. **Admin → Problems:** المسائل كلها (Hidden أو Published وهل اتراجعت).
+10. **تعديل مسألة:**
    - العنوان والـ statement مع preview.
    - الحدود وطريقة المقارنة.
    - **صور**.
@@ -167,28 +173,29 @@ Browser ──POST /api/submit──▶ Flask (app.py)
    - **Run on all tests** بحل مرجعي عشان يتأكد إن الـ tests صح.
    - **Publish**.
    - **Rejudge all** لو صلّح الـ tests.
-10. **مسابقة جديدة:** الوقت، والمسائل، و **Exam mode** + عدد الخروجات اللي بعدها يتقفل.
-11. **Add students:** يلصق أسماء الفصل أو يرفع CSV → حسابات وباسوردات تتطبع أو تتنزل CSV.
-12. **صفحة طالب:** إحصائياته، ورسم للأحكام، وكل مسألة، وكل مرة خرج من امتحان. وفيها **Reset password**.
-13. **Similarity check (كشف الغش):** بيقارن حلول الطلبة **بعد ما يشيل أسماء المتغيرات والتعليقات** (tokens) بطريقة MOSS (winnowing). اتنين غيّروا الأسماء بس → 100%، والسطور المتشابهة بتتلوّن جنب بعض.
-14. **Reactions:** يرفع GIF أو فيديو لكل حكم بدل الستيكرز الجاهزة.
+11. **مسابقة جديدة:** الوقت، والمسائل، و **Exam mode** + عدد الخروجات اللي بعدها يتقفل.
+12. **Add students** (مع `JUDGE_EXAMS=1` بس): يلصق أسماء الفصل أو يرفع CSV → حسابات وباسوردات تتطبع أو تتنزل CSV.
+13. **صفحة طالب:** إحصائياته، ورسم للأحكام، وكل مسألة، وكل مرة خرج من امتحان. وفيها **Reset password**.
+14. **Similarity check (كشف الغش):** بيقارن حلول الطلبة **بعد ما يشيل أسماء المتغيرات والتعليقات** (tokens) بطريقة MOSS (winnowing). اتنين غيّروا الأسماء بس → 100%، والسطور المتشابهة بتتلوّن جنب بعض.
+15. **Reactions:** يرفع GIF أو فيديو لكل حكم بدل الستيكرز الجاهزة.
 
 ### صفحة الـ OS (أهم صفحة في العرض)
-15. **OS Inspector** (`/inspector`)، كله **أرقام حقيقية** من الـ judge:
+16. **OS Inspector** (`/inspector`، **للمدرس بس**)، كله **أرقام حقيقية** من الـ judge:
    1. **Worker pool:** الـ 3 threads، Busy أو Idle، رقم الـ submission، الـ child PID، والـ sandbox uid.
    2. **Submission queue:** خانات الـ bounded buffer، وقيم الـ semaphores (`empty_slots` و `full_slots`)، و produced/consumed.
    3. **Process lifecycle:** كل خطوات الـ process من `fork()` لحد `wait4()`، بالوقت والـ PID والـ signal، وزرار **why?** بيشرح كل خطوة.
    4. **Resource limits:** القيم اللي اتطبقت فعلاً على آخر تشغيل.
-   5. **Isolation:** الـ judge بيجرب chroot و setuid أول ما يقوم ويقول المتاح بأمانة.
+   5. **Isolation:** الـ judge بيجرب chroot و setuid و seccomp أول ما يقوم ويقول المتاح بأمانة (و cgroups: "not used" ومعاها السبب).
    6. **Event log:** كل الأحداث، وفيه فلتر و Pause.
-   7. **Stress test:** 20 submission مرة واحدة، تشوفي الـ queue تتملي والـ workers يفضّوها.
+   7. **Stress test** (للمدرس بس): 20 submission مرة واحدة، تشوفي الـ queue تتملي والـ workers يفضّوها.
    - زرار **OS concept** في كل panel: الشرح + الملف ورقم السطر اللي بيعمل كده (بيتقرا من الكود وهو شغال، فدايماً صح).
 
 ---
 
 ## 6) سيناريو العرض (10–12 دقيقة)
 
-**قبلها:** `docker compose up --build`، وادخلي بحساب **teacher** في متصفح، وحساب **طالب** في متصفح تاني (أو Incognito).
+**قبلها:** `docker compose up --build` (ولو هتعرضي الامتحان: `set JUDGE_EXAMS=1` قبلها)، وادخلي بحساب **teacher** في متصفح، وحساب **طالب** في متصفح تاني (أو Incognito).
+الـ Inspector بيتفتح من حساب المدرس بس؛ الطالب يكتب الكود والمدرس يتفرج.
 
 1. **(1 دقيقة) الفكرة:** اقري الجزء 0.
 2. **(1 دقيقة) الطالب:** افتحي مسألة A، اكتبي:
@@ -204,8 +211,12 @@ Browser ──POST /api/submit──▶ Flask (app.py)
    - دوسي **OS concept** على الـ queue ← بيوريكي `judge/queue.py` والسطر.
 4. **(1 دقيقة) Segfault و Runtime Error:** `int main(){int *p=0; *p=1;}` ← **SIGSEGV (11)**.
 5. **(2 دقيقة) الامتحان:** اعملي contest بـ Exam mode ← الطالب يخرج من الـ fullscreen ← "2 exits left"… ← **locked** ← المدرس **Unlock** من الـ Standings.
-6. **(1 دقيقة) الأمان:** Python: `print(open('/etc/passwd').read())` ← **Runtime Error** لأن الملف مش موجود جوه الـ chroot.
-7. **(1 دقيقة) الختام:** صفحة الريبو على GitHub: الـ README، وعلامة **tests passing** (كل push بيتجرب لوحده)، و `TESTING.md` فيه 100 بند.
+6. **(2 دقيقة) الأمان:**
+   - Python: `print(open('/etc/passwd').read())` ← **Runtime Error** لأن الملف مش موجود جوه الـ chroot.
+   - Python: `import socket; socket.socket()` ← **Runtime Error: PermissionError** ← "seccomp منع الـ system call بتاعة الشبكة".
+   - Python: `while True: print("x" * 1000)` ← **Output Limit Exceeded** ← "الـ stdout ملف، و `RLIMIT_FSIZE` وقفه عند 16 MB".
+   - (اختياري) من الطالب افتحي `/inspector` ← بيتحوّل لـ **Status** ← "least privilege: الطالب مايشوفش الـ PIDs ولا إعدادات الحماية".
+7. **(1 دقيقة) الختام:** صفحة الريبو على GitHub: الـ README، وعلامة **tests passing** (كل push بيتجرب لوحده)، و `TESTING.md` فيه أكتر من 100 بند.
 
 > **نصيحة:** لو النت أو الـ Docker عمل مشكلة وقت العرض، خلي معاكي screenshots من `docs/screenshots/`.
 
@@ -243,7 +254,16 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 ج: `ru_maxrss` من `wait4()`. بس هو بيحسب كمان نسخة الـ judge اللي كانت قبل الـ `execve`، فبنقيس الـ floor ده الأول، وبنقرا `VmHWM` من `/proc/<pid>/status` وهو شغال، وناخد ذاكرة البرنامج الحقيقية.
 
 **س: الـ chroot كفاية للأمان؟**
-ج: لوحده لأ، عشان كده هو طبقة من كذا: `chroot` + uid مش root + rlimits + process group + watchdog + Docker من غير capabilities ومعاه `no-new-privileges`. ولو عايزين أقوى: seccomp (فلتر للـ system calls) أو namespaces/cgroups، ودي تحسينات مستقبلية (اذكريها بأمانة).
+ج: لوحده لأ. الـ chroot بيغيّر نقطة بداية المسارات بس، وroot يقدر يخرج منه. عشان كده هو طبقة من كذا: `chroot` + **uid مش root** (والـ judge بيتأكد إنه مايقدرش يرجع root) + كل الـ file descriptors القديمة بتتقفل + مفيش `/proc` جوه الـ jail + **seccomp** بيمنع `chroot` نفسه و `ptrace` و `mount` + rlimits + Docker من غير capabilities. والـ compiler كمان في chroot. اللي ناقص بأمانة: namespaces و cgroups (محتاجين `CAP_SYS_ADMIN` اللي شايلينه).
+
+**س: يعني إيه seccomp، وليه محتاجينه لو شايلين الـ root؟**
+ج: فلتر صغير الـ kernel بيشغّله على **كل system call** قبل ما ينفّذها. شيل الـ root بيشيل *الصلاحيات*، بس فيه system calls بتشتغل **من غير أي صلاحية**: `socket()` (نت)، و `ptrace`، و `personality`، و `get_mempolicy`. جرّبنا من غير الفلتر: 10 منهم اشتغلوا عادي، و `ptrace` كمان وقّع الـ judge. الفلتر بيرفضهم قبل ما الـ kernel يلمسهم، فبيصغّر الـ attack surface.
+
+**س: الفلتر ده denylist ولا allowlist؟**
+ج: denylist: كله مسموح ما عدا قايمة خطيرة. أسهل لأنه نفس الفلتر لـ C و C++ و Python والـ compiler، بس أي system call جديدة في الـ kernel بتبقى مسموحة لحد ما نضيفها. الـ allowlist أقوى بس بيكسر بسهولة مع أي تحديث. (الشرح الكامل في الـ README).
+
+**س: ليه الـ Inspector للمدرس بس؟**
+ج: فيه PIDs و UIDs والحدود بالظبط وإعدادات الحماية، ودي خريطة للـ sandbox لأي حد عايز يكسره. مبدأ **least privilege**: كل واحد يشوف اللي محتاجه. الطالب بيشوف صفحة Status: طول الـ queue وخطوات الـ submission بتاعه من غير أرقام.
 
 **س: إيه اللي يحصل لو السيرفر وقع وفيه submissions شغالة؟**
 ج: أول ما يقوم، `recover_interrupted()` بيرجّع الـ Running لـ Pending ويحطهم في الـ queue تاني ("re-queued after restart"). ولو اتقفل بـ Ctrl+C أو docker stop، بيستنى اللي شغال يخلص الأول.
@@ -258,14 +278,17 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 ج: SSE اتصال واحد مفتوح، والسيرفر بيبعت كل event أول ما يحصل. ولو النت قطع، المتصفح بيرجع يكمّل من آخر رقم event (`Last-Event-ID`) من غير ما يضيع حاجة.
 
 **س: جربتوه إزاي؟**
-ج: 4 مجموعات اختبارات أوتوماتيك:
+ج: 7 مجموعات اختبارات أوتوماتيك:
 
-- 26 حكم (كل نوع برنامج + الحلول المرجعية)،
-- 40 للـ concurrency،
-- 103 للـ API،
+- 33 حكم (كل نوع برنامج + الحلول المرجعية + محاولة قراية test مخفي من الـ compiler)،
+- 44 للـ seccomp (system call system call)،
+- 41 للـ concurrency،
+- 27 لأمان الويب (cookies و HSTS و CSRF وقفل الـ login)،
+- أكتر من 100 للـ API،
+- 9 لحد الاتصالات المفتوحة،
 - 20 submission مع بعض في الـ stress.
 
-بيشتغلوا لوحدهم على GitHub مع كل push. وغيرهم checklist يدوية 100 بند في `TESTING.md`.
+بيشتغلوا لوحدهم على GitHub مع كل push، وكمان جوه ملف الـ production (read-only). وغيرهم checklist يدوية أكتر من 100 بند في `TESTING.md`.
 
 ---
 
@@ -276,13 +299,17 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 - rejudge لـ **218** submission في queue سعتها 100: وصلت **100/100** بالظبط، وكل الأحكام طلعت **نفس الأحكام** (الـ judge deterministic).
 - الـ stress: 20 submission أسرع بـ **2.5×** من لو اتحكموا ورا بعض.
 - Graceful shutdown في **1.8 ث** وهو بيحكم.
-- اختبارات: **103 + 26 + 40 + 7** أوتوماتيك، و **100** بند يدوي، وعلى GitHub مع كل push.
+- اختبارات: **33 + 44 + 41 + 27 + 109 + 9** check أوتوماتيك، و أكتر من **100** بند يدوي، وعلى GitHub مع كل push.
+- seccomp: من غير الفلتر **10** system calls خطيرة كانت بتشتغل؛ بالفلتر **44/44** مرفوضين.
+- الـ compile في chroot: نفس السرعة تقريباً (**306 ms** بدل 324).
 
 ---
 
 ## 9) لو الدكتور سأل "إيه اللي ممكن يتحسن؟" (قولي بثقة)
 
-- **seccomp** عشان نمنع system calls خطيرة، و **cgroups** عشان نحدد الذاكرة والـ CPU بدقة أعلى من rlimits.
-- **namespaces** (PID و network) بدل chroot بس: البرنامج مايشوفش processes تانية ولا يقدر يفتح network.
+- **cgroups** عشان نحدد الذاكرة (الحقيقية) والـ CPU للـ group كله بدل rlimits لكل process. (Docker بيخلي `/sys/fs/cgroup` read-only، والحل `privileged` هيرجّع كل الصلاحيات، فقررنا لأ.)
+- **namespaces** (PID و mount و network): البرنامج مايشوفش processes تانية خالص.
+- seccomp **allowlist** لكل لغة بدل الـ denylist.
+- للـ production الحقيقي: كل تشغيل في **VM** منفصلة أو **gVisor** / **nsjail**، لأن الـ kernel مشترك.
 - لغات زيادة (Java).
 - أكتر من سيرفر judge (distributed workers).
