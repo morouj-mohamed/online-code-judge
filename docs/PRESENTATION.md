@@ -242,7 +242,7 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 1. `RLIMIT_NPROC = 32` لكل uid (وكل worker له uid لوحده).
 2. CPU الـ group كله محدود: الـ watchdog بيجمعه من `/proc`.
 3. `killpg()` بيقتل الـ group مرة واحدة.
-4. `pids_limit 512` على الـ container كله.
+4. `pids_limit 2048` على الـ container كله (بيعدّ الـ threads كمان، فلازم يبقى أكبر من عدد الصفحات المفتوحة).
 
 **س: إزاي بتمنعوا deadlock في الـ queue؟**
 ج: ترتيب ثابت. الأول الـ semaphore (اللي ممكن يستنى)، وبعدين الـ mutex (لحظة صغيرة)، ومفيش thread بيمسك اتنين locks مع بعض. ولما الـ queue تتملي الـ producer بيستنى (back-pressure) بدل ما يحصل overflow.
