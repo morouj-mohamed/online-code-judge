@@ -165,6 +165,15 @@ Python gets 3× the time and 2× the memory of C/C++ (`config.py → LANGUAGES`)
   `wait4()` handling. The wait loop now also kills a stopped child instead of failing.
   Without it a program could connect out and send the hidden tests away, or fetch a solution during an
   exam. `tests/network_blocked.c` and `.py` check it on every run of `run_verdict_tests.py`.
+- **Escaping the process group does not help.** A program can call `setsid()` and leave the group that
+  `killpg()` kills (a daemon that keeps running after the verdict). After every run the judge forks a helper
+  that becomes the sandbox uid and calls `kill(-1, SIGKILL)` (every process of that uid; the same idea as
+  isolate), then reaps what it adopted as subreaper. Before this, an escaped process doing `kill(-1)` in a loop
+  made the **next student's** correct submission fail with "Compilation Error: the compiler was killed by
+  SIGKILL". `tools/test_attacks.py` checks it.
+- **Disk limit per run:** `RLIMIT_FSIZE` limits one file, not the folder: a program writing many 15 MB files
+  wrote 3.6 GB before its time ran out. The watchdog now measures the run's folder every 10 ms and stops it
+  at **64 MB or 1000 files** (Output Limit Exceeded).
 - The Docker container drops **every** Linux capability and adds back only the seven the judge uses
   (`SYS_CHROOT, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER`), with `no-new-privileges`.
 - **The compiler is jailed as well.** gcc/g++ run chrooted in a read-only copy of the toolchain (drivers, cc1,
@@ -324,7 +333,12 @@ All of these also run automatically on every push (GitHub Actions, badge at the 
 | `docker compose exec judge python3 tools/stress.py --plain` | 20 mixed submissions at once, each with its expected verdict |
 | `docker compose exec judge python3 tools/test_streams.py` | the cap on open live streams: one address over its share gets 429, judging keeps working, every slot comes back (within the 15 s heartbeat) |
 | `docker compose exec judge python3 tools/test_seccomp.py` | one row per refused system call (44): each fails with the promised errno from inside the sandbox, and fork and threads still work |
+| `docker compose run --rm judge python3 tools/test_attacks.py` | 26 attacks a student could try, each must be stopped: read `/etc/passwd`, `#include` a hidden test, `setuid(0)`, raise a limit, kill the judge, fork/thread bomb, `setsid()` escape, a saboteur that kills the next student, zombies, `SIGSTOP`, memory, stack, disk (big files and 5000 files), descriptors, network. Then: no process left, the next submission is Accepted |
 | `docker compose exec judge python3 tools/test_web_security.py` | in-process: Secure cookies and HSTS, CSRF (Origin/Referer), the per-account login lock, the password rule, Inspector limits, a sticker per verdict |
+
+**Everything at once:** `docker compose exec judge python3 tools/run_all_tests.py` runs all 8 suites (about
+310 checks, 1.5 minutes; the server ones are skipped if the server is not running), prints a summary and
+writes `test-report.html`, a page with every suite and its output.
 
 `TESTING.md` is the manual checklist (100 numbered items) for everything in the user interface.
 `docs/PRESENTATION.md` (Arabic) explains the whole project for a presentation: the OS concepts, every page, a demo script and likely questions.

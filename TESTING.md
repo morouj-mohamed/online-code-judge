@@ -26,6 +26,8 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 - [ ] **0.5** `docker compose exec judge python3 tools/test_streams.py` → `9/9 checks passed`
 - [ ] **0.6** `docker compose exec judge python3 tools/test_seccomp.py` → جدول system call system call، آخر سطر `44/44 passed`
 - [ ] **0.7** `docker compose exec judge python3 tools/test_web_security.py` → `27/27 checks passed` (cookies و HSTS و CSRF وقفل الـ login والستيكرز)
+- [ ] **0.8** `docker compose exec judge python3 tools/test_attacks.py` → 26 هجمة كل واحدة بالحكم المتوقع، وآخر سطر `26/26 attacks stopped` (ومفيش process فاضلة، والـ submission اللي بعدها Accepted)
+- [ ] **0.9** `docker compose exec judge python3 tools/run_all_tests.py` → كله مرة واحدة: `309/309 checks in 8 suites ... all passed`، وافتح `test-report.html` في المتصفح
 
 > لو شغّلت الـ smoke test مرتين ورا بعض بسرعة، أجزاء الـ rate limit هتفشل (طبيعي) — استنى دقيقة.
 
