@@ -24,6 +24,9 @@ jobs:
       - name: seccomp denylist, one check per system call
         run: docker compose run --rm judge python3 tools/test_seccomp.py
 
+      - name: Sandbox attacks (26 things a student could try, each must be stopped; nothing left behind)
+        run: docker compose run --rm judge python3 tools/test_attacks.py
+
       - name: Concurrency (worker pool, bounded queue, no zombies)
         run: docker compose run --rm judge python3 tools/test_concurrency.py
 
@@ -47,6 +50,9 @@ jobs:
 
       - name: Open live streams are capped, and judging keeps working meanwhile
         run: docker compose exec -T judge python3 tools/test_streams.py
+
+      - name: Everything at once (the runner the README shows), with its HTML report
+        run: docker compose exec -T judge python3 tools/run_all_tests.py --only verdicts attacks websec
 
       - name: Backup and restore tool
         run: |
