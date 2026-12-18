@@ -216,7 +216,11 @@ Browser ──POST /api/submit──▶ Flask (app.py)
    - Python: `import socket; socket.socket()` ← **Runtime Error: PermissionError** ← "seccomp منع الـ system call بتاعة الشبكة".
    - Python: `while True: print("x" * 1000)` ← **Output Limit Exceeded** ← "الـ stdout ملف، و `RLIMIT_FSIZE` وقفه عند 16 MB".
    - (اختياري) من الطالب افتحي `/inspector` ← بيتحوّل لـ **Status** ← "least privilege: الطالب مايشوفش الـ PIDs ولا إعدادات الحماية".
-7. **(1 دقيقة) الختام:** صفحة الريبو على GitHub: الـ README، وعلامة **tests passing** (كل push بيتجرب لوحده)، و `TESTING.md` فيه أكتر من 100 بند.
+7. **(1 دقيقة) "حاولنا نهكّر الـ judge بتاعنا":** شغّلي `docker compose exec judge python3 tools/test_attacks.py`
+   ← 26 هجمة بتظهر واحدة واحدة، كل واحدة جنبها الحكم اللي وقفها ← آخر سطر **26/26 attacks stopped**.
+   قولي: "الاختبار ده لقى **ثغرتين حقيقيتين** وصلّحناهم" (س و ج تحت).
+   وبعدها `tools/run_all_tests.py` وافتحي `test-report.html`: **309/309 في 8 مجموعات**.
+8. **(1 دقيقة) الختام:** صفحة الريبو على GitHub: الـ README، وعلامة **tests passing** (كل push بيتجرب لوحده)، و `TESTING.md` فيه أكتر من 100 بند.
 
 > **نصيحة:** لو النت أو الـ Docker عمل مشكلة وقت العرض، خلي معاكي screenshots من `docs/screenshots/`.
 
@@ -235,6 +239,13 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 
 **س: إيه هو الـ zombie وإنتو بتتعاملوا معاه إزاي؟**
 ج: process خلص بس أبوه لسه ماعملش `wait` عليه، فلسه واخد مكان في جدول الـ processes. إحنا بنعمل `wait4()` على كل child، والـ judge **subreaper**، فحتى أحفاد الـ fork bomb بيرجعوا له ويتعملهم reap. الاختبارات بتتأكد إن مفيش zombie واحد بيفضل.
+
+**س: لو البرنامج عمل `setsid()` وهرب من الـ process group؟**
+ج: ده كان **ثغرة حقيقية** لقيناها بـ `test_attacks.py`. الـ `killpg()` بيقتل الـ group بس، فالبرنامج اللي عمل `setsid()` كان بيفضل عايش بعد الحكم. ولو عمل `kill(-1, SIGKILL)` كل 0.1 ث، الطالب **اللي بعده** على نفس الـ worker كان بياخد "Compilation Error: the compiler was killed by SIGKILL" وحله صح!
+الحل: بعد كل تشغيل الـ judge بيعمل fork لـ process صغيرة تبقى **نفس الـ uid بتاع الـ sandbox** وتعمل `kill(-1, SIGKILL)`: ده بيقتل كل processes الـ uid ده (وماينفعش يلمس غيره، لأن kill لـ uid تاني ممنوع). وبعدين الـ subreaper بيعمل reap للي اتبنّاهم. نفس فكرة `isolate` اللي بيستخدمه IOI.
+
+**س: `RLIMIT_FSIZE` مش كفاية للديسك؟**
+ج: لأ، وده كان **الثغرة التانية**: هو حد للملف الواحد (16 MB). برنامج كتب ملفات كتير كل واحد 15 MB كتب **3.6 GB** قبل ما الوقت يخلص. دلوقتي الـ watchdog بيقيس الفولدر كل 10 ms، ولو عدّى **64 MB أو 1000 ملف** بيقتله ← Output Limit Exceeded (أقصى حاجة اتكتبت بقت حوالي 97 MB بدل 3660). الحل الكامل كان هيبقى disk quota أو tmpfs بحجم ثابت لكل run.
 
 **س: الـ fork bomb بيتوقف إزاي؟**
 ج: 4 طبقات:
@@ -278,8 +289,9 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 ج: SSE اتصال واحد مفتوح، والسيرفر بيبعت كل event أول ما يحصل. ولو النت قطع، المتصفح بيرجع يكمّل من آخر رقم event (`Last-Event-ID`) من غير ما يضيع حاجة.
 
 **س: جربتوه إزاي؟**
-ج: 7 مجموعات اختبارات أوتوماتيك:
+ج: 8 مجموعات اختبارات أوتوماتيك، **309 check**، بأمر واحد (`tools/run_all_tests.py`) بيطلع تقرير HTML:
 
+- 26 هجمة على الـ sandbox (كأننا طالب بيحاول يغش أو يوقع الـ judge)، وكلها اتوقفت،
 - 33 حكم (كل نوع برنامج + الحلول المرجعية + محاولة قراية test مخفي من الـ compiler)،
 - 44 للـ seccomp (system call system call)،
 - 41 للـ concurrency،
@@ -299,8 +311,9 @@ Browser ──POST /api/submit──▶ Flask (app.py)
 - rejudge لـ **218** submission في queue سعتها 100: وصلت **100/100** بالظبط، وكل الأحكام طلعت **نفس الأحكام** (الـ judge deterministic).
 - الـ stress: 20 submission أسرع بـ **2.5×** من لو اتحكموا ورا بعض.
 - Graceful shutdown في **1.8 ث** وهو بيحكم.
-- اختبارات: **33 + 44 + 41 + 27 + 109 + 9** check أوتوماتيك، و أكتر من **100** بند يدوي، وعلى GitHub مع كل push.
+- اختبارات: **33 + 26 + 44 + 41 + 27 + 109 + 9 + 20 = 309** check أوتوماتيك، و أكتر من **100** بند يدوي، وعلى GitHub مع كل push.
 - seccomp: من غير الفلتر **10** system calls خطيرة كانت بتشتغل؛ بالفلتر **44/44** مرفوضين.
+- هجمات: **26/26** اتوقفت؛ وقبل الإصلاح: **20** process فضلوا عايشين بعد الحكم، و **3/3** submissions صح بعدهم أخدوا Compilation Error، وبرنامج كتب **3660 MB** على الديسك (دلوقتي أقصى حاجة ~97 MB).
 - الـ compile في chroot: نفس السرعة تقريباً (**306 ms** بدل 324).
 
 ---

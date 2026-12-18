@@ -8,3 +8,4 @@ tls/
 reactions/
 # Local settings with secrets (SMTP password...): never commit
 .env
+test-report.html
