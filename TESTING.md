@@ -19,11 +19,13 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 ---
 
 ## 0) الاختبارات الأوتوماتيك (في CMD تاني)
-- [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `103/103 checks passed` (الامتحانات مقفولة) أو `106/106` (مع `JUDGE_EXAMS=1`)؛ ومع `JUDGE_SMTP_HOST=outbox` بيزيد 5
+- [ ] **0.1** `docker compose exec judge python3 tools/api_smoke_test.py` → آخر سطر `N/N checks passed` والرقمين **متساويين** (حوالي 109 والامتحانات مقفولة؛ بيزيد مع `JUDGE_EXAMS=1` ومع `JUDGE_SMTP_HOST=outbox`)
 - [ ] **0.2** `docker compose exec judge python3 tools/run_verdict_tests.py --reference` → `33/33 passed (isolation: full)` (أول compile بعد التشغيل بياخد ثانية زيادة: بيبني نسخة الـ compiler)
 - [ ] **0.3** `docker compose exec judge python3 tools/test_concurrency.py` → `41/41 checks passed`
 - [ ] **0.4** `docker compose exec judge python3 tools/stress.py --plain` → كل الـ 20 submission أخدوا الـ verdict المتوقع
 - [ ] **0.5** `docker compose exec judge python3 tools/test_streams.py` → `9/9 checks passed`
+- [ ] **0.6** `docker compose exec judge python3 tools/test_seccomp.py` → جدول system call system call، آخر سطر `44/44 passed`
+- [ ] **0.7** `docker compose exec judge python3 tools/test_web_security.py` → `27/27 checks passed` (cookies و HSTS و CSRF وقفل الـ login والستيكرز)
 
 > لو شغّلت الـ smoke test مرتين ورا بعض بسرعة، أجزاء الـ rate limit هتفشل (طبيعي) — استنى دقيقة.
 
@@ -50,6 +52,8 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 | **2.6** | Python: `a=[0]*10**9` | **Memory Limit Exceeded** |
 | **2.7** | C: `int main(){int *p=0; *p=1;}` | **Runtime Error** (SIGSEGV) |
 | **2.8** | كود Python واللغة C++ | تحذير "This looks like Python" + زرار Switch |
+| **2.8b** | Python: `while True: print("x" * 1000)` | **Output Limit Exceeded** + ستيكر "TOO MUCH!" |
+| **2.8c** | Python: `import socket; socket.socket()` | **Runtime Error** (PermissionError: seccomp منع الشبكة) |
 
 - [ ] **2.9** `Ctrl+Enter` = Run sample (النتيجة تحت الكود) · `Ctrl+Shift+Enter` = Submit
 - [ ] **2.10** صفحة النتيجة: الخانات بتنور واحدة واحدة، والجدول بيتملي live
@@ -122,8 +126,10 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 - [ ] **6.5** صفحة الطالب: إحصائيات، رسم الـ verdicts، كل مسألة، كل مرة خرج فيها من امتحان
 - [ ] **6.6** طالبين يبعتوا نفس الحل بأسماء متغيرات وتعليقات مختلفة → **Similarity check** → **100%** → Compare يعرض الكودين والسطور المتشابهة ملوّنة
 
-## 7) OS Inspector
-- [ ] **7.1** Isolation: `chroot + uid drop + rlimits + process group` والـ 6 بنود عليها ✓ (منهم **no network (seccomp)**)
+## 7) OS Inspector (للمدرس بس) وصفحة Status
+- [ ] **7.0** من غير حساب: `/inspector` → صفحة Log in · كطالب: `/inspector` → بيتحوّل لـ **Status** · في القايمة الطالب بيشوف **Status** والمدرس **Inspector**
+- [ ] **7.0b** **Status** (كطالب): "Waiting in the queue" و "Workers busy"، وتحتهم خطوات آخر submission ليك (fork() → … → wait4()) **من غير** أي PID أو uid أو أرقام limits · القايمة فوق بتختار submission تاني
+- [ ] **7.1** (كأدمن) Isolation: `chroot + uid drop + rlimits + process group` وكل البنود عليها ✓ (منهم **no network (seccomp)** و **no dangerous syscalls (seccomp)**)، وبند **per-run cgroup** عليه ✗ ومعاه السبب
 - [ ] **7.2** ابعت حل → Worker يبقى **Busy** بالـ submission والـ PID، وبعدين **Idle** وعدد الـ jobs يزيد
 - [ ] **7.3** (كأدمن) **Stress test** → الـ queue تتملي وتفضى، الـ 3 workers Busy، produced = consumed، العداد يزيد 20
 - [ ] **7.3b** من غير حساب أو كطالب عادي: زرار **Stress test** مش موجود، ومكانه جملة إن المدرّس بس اللي يقدر يشغّله
@@ -134,7 +140,7 @@ docker compose exec judge python3 tools/manage_users.py create-admin teacher
 - [ ] **7.8** Resource limits: القيم = الـ setrlimit في الـ timeline (Python: 3 s, 512 MB)
 - [ ] **7.9** Event log: الفلاتر بتخبّي، Pause يوقف ("paused · N new")، Resume يكمل
 - [ ] **7.10** **OS concept** → drawer فيه الملف ورقم السطر، واللينك يفتح GitHub على نفس السطر
-- [ ] **7.11** من حساب طالب: رسالة "your own submissions" ومش بيشوف processes غيره
+- [ ] **7.11** صفحة النتيجة كطالب: "Under the hood" بيعرض أسماء الخطوات بس (من غير PIDs)؛ نفس الصفحة كأدمن بتعرض الـ PIDs
 
 ## 8) الستيكرز (Reactions)
 - [ ] **8.1** كل verdict له ستيكر بيظهر في الركن لما الحكم يوصل، ويقفل لوحده بعد 7 ثواني

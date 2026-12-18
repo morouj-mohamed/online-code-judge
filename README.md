@@ -67,7 +67,8 @@ ended it.
 - Verdict reactions: upload your own GIFs / short videos per verdict.
 - Backups of everything with one command.
 
-**OS Inspector** (`/inspector`) — every number comes from the running judge, nothing is animated for show:
+**OS Inspector** (`/inspector`, **teachers only**; students get a read-only **Status** page with the queue length and
+the lifecycle of their own submissions, without pids, uids or limits) — every number comes from the running judge, nothing is animated for show:
 worker pool, the bounded queue with its two semaphores and mutex, the process lifecycle of any run
 (`fork → setsid → dup2 → setrlimit → chroot → setresuid → seccomp → setrlimit(RLIMIT_AS) → execve → exit / signal → wait4`),
 the exact rlimits applied, the isolation level, a filterable event log, a stress test (teacher only), and an
@@ -319,9 +320,11 @@ All of these also run automatically on every push (GitHub Actions, badge at the 
 |---|---|
 | `docker compose run --rm judge python3 tools/run_verdict_tests.py --reference` | every verdict (infinite loop, fork bomb, memory hog, file-write bomb, segfault, division by zero…) and the reference solutions of all problems |
 | `docker compose run --rm judge python3 tools/test_concurrency.py` | worker pool, bounded queue, back-pressure, no lost or doubled submissions, no zombies, judging with more than 1024 descriptors open |
-| `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: 103 checks with exams off, 106 with `JUDGE_EXAMS=1`, 5 more with `JUDGE_SMTP_HOST=outbox` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
+| `docker compose exec judge python3 tools/api_smoke_test.py` | the whole HTTP API: about 109 checks with exams off, more with `JUDGE_EXAMS=1` and with `JUDGE_SMTP_HOST=outbox` (privacy of hidden tests, accounts, admin, contests, SSE, rate limits) |
 | `docker compose exec judge python3 tools/stress.py --plain` | 20 mixed submissions at once, each with its expected verdict |
 | `docker compose exec judge python3 tools/test_streams.py` | the cap on open live streams: one address over its share gets 429, judging keeps working, every slot comes back (within the 15 s heartbeat) |
+| `docker compose exec judge python3 tools/test_seccomp.py` | one row per refused system call (44): each fails with the promised errno from inside the sandbox, and fork and threads still work |
+| `docker compose exec judge python3 tools/test_web_security.py` | in-process: Secure cookies and HSTS, CSRF (Origin/Referer), the per-account login lock, the password rule, Inspector limits, a sticker per verdict |
 
 `TESTING.md` is the manual checklist (100 numbered items) for everything in the user interface.
 `docs/PRESENTATION.md` (Arabic) explains the whole project for a presentation: the OS concepts, every page, a demo script and likely questions.
