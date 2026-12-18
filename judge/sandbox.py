@@ -583,6 +583,96 @@ def _reap_group(pgid, leader):
     return reaped
 
 
+def _uid_processes(uid, exclude=()):
+    """(pid, state, ppid) of every process whose owner is `uid`, from /proc."""
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) in exclude:
+            continue
+        try:
+            if os.stat(f"/proc/{name}").st_uid != uid:
+                continue
+            with open(f"/proc/{name}/stat") as f:
+                fields = f.read().rsplit(")", 1)[1].split()
+            found.append((int(name), fields[0], int(fields[1])))
+        except (OSError, IndexError, ValueError):
+            pass   # it ended while we looked
+    return found
+
+
+def _kill_uid(uid, gid):
+    """A helper child becomes `uid` and calls kill(-1, SIGKILL): every process of that uid dies."""
+    helper = os.fork()
+    if helper == 0:
+        try:
+            os.setgroups([])
+            os.setresgid(gid, gid, gid)
+            os.setresuid(uid, uid, uid)
+            os.kill(-1, signal.SIGKILL)
+        except BaseException:
+            pass
+        os._exit(0)
+    os.waitpid(helper, 0)
+
+
+def _dir_usage(top, max_files):
+    """(bytes on disk, number of files) under `top`; stops counting past max_files."""
+    used = files = 0
+    stack = [top]
+    while stack and files <= max_files:
+        try:
+            with os.scandir(stack.pop()) as it:
+                for entry in it:
+                    files += 1
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    used += st.st_blocks * 512
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+        except OSError:
+            pass
+    return used, files
+
+
+def _sweep_uid(uid, gid, leader):
+    """
+    Kill EVERY process that runs as `uid`, then reap the ones adopted by us.
+
+    killpg() reaches only the process group. A program can leave it: fork(),
+    then setsid() in the child gives that child a new session and a new group,
+    and killpg() never reaches it. Such a process lived on after the verdict,
+    with the worker's uid, so it could kill() the NEXT student's compiler or
+    program on that worker (same uid, so the kernel allows it) and use up its
+    RLIMIT_NPROC. Each worker has its own uid and runs one program at a time,
+    so after a run every process of that uid is a leftover. A helper child
+    becomes that uid and calls kill(-1, SIGKILL): the kernel sends SIGKILL to
+    every process that uid may signal (all of its own), except the caller.
+    The same idea as the IOI's isolate sandbox. Returns how many were alive.
+    """
+    alive = [p for p, state, _pp in _uid_processes(uid, exclude=(leader,)) if state != "Z"]
+    if alive:
+        _kill_uid(uid, gid)
+    # Orphans were re-parented to us (we are a subreaper): reap them by pid,
+    # never the leader (its status still belongs to wait4) and never a child
+    # of another uid (another worker's program).
+    me = os.getpid()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        ours = [p for p, _st, ppid in _uid_processes(uid, exclude=(leader,)) if ppid == me]
+        others = [p for p, st, ppid in _uid_processes(uid, exclude=(leader,)) if ppid != me and st != "Z"]
+        for p in ours:
+            try:
+                os.waitpid(p, os.WNOHANG)
+            except ChildProcessError:
+                pass
+        if not ours and not others:
+            break
+        time.sleep(0.005)
+    return len(alive)
+
+
 def _wait_readable(fd, timeout_s):
     """
     True when `fd` has data (or end of file) within `timeout_s` seconds.
@@ -1095,7 +1185,8 @@ def _child_main(err_w, argv, env, stdio_fds, limits, chroot_dir, cwd, creds, no_
 # The parent side of fork(): start the child, watch it, collect the result
 # ============================================================================
 def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
-           limits, wall_limit_s, cwd, chroot_dir=None, creds=None, env=None, no_network=False):
+           limits, wall_limit_s, cwd, chroot_dir=None, creds=None, env=None, no_network=False,
+           watch_dir=None):
     """
     Start `argv` in a sandboxed child, wait for it, and return a result dict.
 
@@ -1197,6 +1288,8 @@ def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
         # own RLIMIT_CPU normally ends a single-process program first, with SIGXCPU).
         cpu_budget = limits.get("cpu_s")
         next_group_check = t_exec + GROUP_CPU_CHECK_S
+        disk_exceeded = None
+        next_disk_check = t_exec
         while True:
             if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
                 break
@@ -1212,6 +1305,21 @@ def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
                     fired = group_cpu_exceeded = True
                     _kill_group(pid)
                     events.emit("group_cpu_limit", pid, label=label, cpu_s=round(used, 2), budget_s=cpu_budget,
+                                action="SIGKILL sent to the whole process group")
+                    continue
+            if watch_dir and not fired and now >= next_disk_check:
+                # Total size and number of files in the working folder (see
+                # config.DISK_LIMIT_MB): RLIMIT_FSIZE only limits one file.
+                next_disk_check = now + config.DISK_CHECK_S
+                used, files = _dir_usage(watch_dir, config.DISK_FILES_LIMIT)
+                if used > config.DISK_LIMIT_MB * 1024 * 1024 or files > config.DISK_FILES_LIMIT:
+                    fired = True
+                    disk_exceeded = {"mb": round(used / 1048576, 1), "files": files}
+                    _kill_group(pid)
+                    if creds:
+                        _kill_uid(creds[0], creds[1])    # also writers that left the group
+                    events.emit("disk_limit", pid, label=label, mb=disk_exceeded["mb"], files=files,
+                                limit_mb=config.DISK_LIMIT_MB, limit_files=config.DISK_FILES_LIMIT,
                                 action="SIGKILL sent to the whole process group")
                     continue
             if not fired and now >= deadline:
@@ -1239,6 +1347,13 @@ def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
             # Dead descendants were adopted by us (subreaper). Reap them now.
             orphans = _reap_group(pid, leader=pid)
             events.emit("orphans_reaped", pid, label=label, count=orphans)
+        # Processes that left the group (setsid) are not in `members`: sweep
+        # the whole sandbox uid (see _sweep_uid). Only with a dedicated uid:
+        # without the uid drop, the uid is the judge's own.
+        escaped = _sweep_uid(creds[0], creds[1], leader=pid) if creds else 0
+        if escaped:
+            events.emit("escaped_processes_killed", pid, label=label, count=escaped,
+                        note="left the process group with setsid(); killed with kill(-1) as the sandbox uid")
 
         # wait4() reaps the zombie (the kernel frees its process-table slot) and
         # returns the exit status plus the resource usage of the child.
@@ -1275,8 +1390,9 @@ def _spawn(argv, *, events, label, stdin_path, stdout_path, stderr_path,
             "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "maxrss_kb": usage.ru_maxrss,
             "peak_hwm_kb": peak_hwm or None, "peak_vm_kb": peak_vm or None,
             "exited": exited, "exit_code": exit_code, "signal": term_signal, "core_dumped": core,
-            "watchdog_fired": fired and not group_cpu_exceeded, "group_cpu_exceeded": group_cpu_exceeded,
-            "exec_errno": None, "stray_killed": len(strays), "orphans_reaped": orphans,
+            "watchdog_fired": fired and not group_cpu_exceeded and not disk_exceeded,
+            "group_cpu_exceeded": group_cpu_exceeded, "disk_exceeded": disk_exceeded,
+            "exec_errno": None, "stray_killed": len(strays), "orphans_reaped": orphans, "escaped_killed": escaped,
         }
     finally:
         # ---- guaranteed cleanup, also when an exception is in flight --------
@@ -1363,6 +1479,11 @@ def classify_run(result, eff, as_limit_kb, mem_kb, stderr_head, output_bytes=0):
     #     that signal (Python does), with errno EFBIG. Either way the file is
     #     now full, which is what we check, before anything else: a program
     #     that floods its output and then crashes or loops is OLE first.
+    if result.get("disk_exceeded"):
+        d = result["disk_exceeded"]
+        return (config.OUTPUT_LIMIT_EXCEEDED,
+                f"wrote {d['mb']} MB in {d['files']} file(s) in its folder; the limits are "
+                f"{config.DISK_LIMIT_MB} MB and {config.DISK_FILES_LIMIT} files")
     limit = config.OUTPUT_LIMIT_MB * 1024 * 1024
     if output_bytes >= limit:
         how = "SIGXFSZ" if result["signal"] == signal.SIGXFSZ else "the write failed with EFBIG"
@@ -1675,6 +1796,7 @@ class Sandbox:
             creds=self._creds,
             env={"PATH": "/usr/bin:/bin", "HOME": cwd, "LANG": "C.UTF-8", "PYTHONIOENCODING": "utf-8"},
             no_network=self.iso.no_network,
+            watch_dir=self.work_dir,
         )
 
         with open(stderr_path, "rb") as f:
@@ -1710,6 +1832,7 @@ class Sandbox:
             "pgid": result["pgid"],
             "stray_processes_killed": result["stray_killed"],
             "orphans_reaped": result["orphans_reaped"],
+            "escaped_processes_killed": result.get("escaped_killed", 0),
         }
 
 
@@ -1746,7 +1869,7 @@ def load_problem(slug_or_path):
     }
 
 
-def judge_submission(problem, language, source_text, on_event=None, on_test=None, uid_slot=0):
+def judge_submission(problem, language, source_text, on_event=None, on_test=None, uid_slot=None):
     """
     Judge one submission completely and return a result dict:
 
@@ -1762,6 +1885,10 @@ def judge_submission(problem, language, source_text, on_event=None, on_test=None
                       it to save every test result to the database immediately).
     uid_slot          which sandbox uid to use (worker number, see config.py).
     """
+    if uid_slot is None:
+        # Not a server worker (a test tool or the CLI): a uid of its own, so a
+        # tool run beside the server never shares, or sweeps, a worker's uid.
+        uid_slot = config.CLI_UID_SLOT
     if isinstance(problem, str):
         problem = load_problem(problem)
     events = EventLog(on_event)

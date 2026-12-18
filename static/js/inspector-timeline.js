@@ -26,6 +26,8 @@ const STEPS = {
   exited: { title: "exit()", explain: "The program returned from main or called exit(); the low 8 bits of the status are the exit code." },
   killed_by_signal: { title: "killed by a signal", explain: "The kernel terminated the program with a signal (WIFSIGNALED); WTERMSIG says which one." },
   stray_processes_killed: { title: "strays killed", explain: "Processes the program left in its group were killed with killpg()." },
+  disk_limit: { title: "disk limit", explain: "RLIMIT_FSIZE limits one file, not how many: the watchdog adds up the program's working folder and stops the whole group past the disk limit (Output Limit Exceeded)." },
+  escaped_processes_killed: { title: "escaped → killed", explain: "Processes that left the process group with setsid() (so killpg() could not reach them) were found by their uid and killed: a helper became that uid and called kill(-1, SIGKILL)." },
   orphans_reaped: { title: "orphans reaped", explain: "Grandchildren that escaped the group came back to the judge (it is a subreaper) and were waited for." },
   reaped: { title: "wait4() → reaped", explain: "The parent collected the exit status and the rusage (CPU user/system time, max RSS). The zombie entry is gone." },
 };
@@ -87,6 +89,8 @@ export function createTimeline(listSelect, followBox, target) {
       case "killed_by_signal": return `<b>${escapeHtml(d.signal)} (${d.number})</b>${SIGNAL_MEANING[d.signal] ? ` — ${SIGNAL_MEANING[d.signal]}` : ""}`;
       case "stray_processes_killed": return `${d.count} process(es): ${escapeHtml((d.pids || []).join(", "))}`;
       case "orphans_reaped": return `${d.count} orphan(s)`;
+      case "disk_limit": return `<b>${d.mb} MB</b> in ${d.files} file(s) (limits ${d.limit_mb} MB, ${d.limit_files} files) · ${escapeHtml(d.action)}`;
+      case "escaped_processes_killed": return `<b>${d.count}</b> process(es) escaped the group with setsid() and were killed`;
       case "reaped": return `user <b>${d.cpu_user_ms} ms</b> · system <b>${d.cpu_sys_ms} ms</b> · wall ${d.wall_ms} ms · ru_maxrss <b>${formatKb(d.maxrss_kb)}</b>` +
         (run.memoryKb != null ? ` · program peak <b>${formatKb(run.memoryKb)}</b>` : "");
       default: return d.note ? escapeHtml(d.note) : "";

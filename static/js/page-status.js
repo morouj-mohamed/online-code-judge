@@ -14,7 +14,7 @@ const STEP_NAMES = {
   fork: "fork()", setsid: "setsid()", stdio_ready: "dup2()", limits_applied: "setrlimit()",
   chroot_done: "chroot()", privileges_dropped: "setresuid()", network_blocked: "seccomp",
   address_space_limit_applied: "setrlimit(AS)", exec: "execve()", exited: "exit", killed_by_signal: "signal",
-  watchdog_fired: "watchdog", group_cpu_limit: "group CPU limit", reaped: "wait4()",
+  watchdog_fired: "watchdog", group_cpu_limit: "group CPU limit", escaped_processes_killed: "kill(-1)", reaped: "wait4()",
 };
 
 const $ = (s) => document.querySelector(s);

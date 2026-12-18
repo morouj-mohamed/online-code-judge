@@ -50,6 +50,9 @@ JUDGE_ERROR = "Judge Error"
 # ----------------------------------------------------------------------------
 SANDBOX_UID = int(os.environ.get("JUDGE_SANDBOX_UID", "20000"))
 SANDBOX_GID = int(os.environ.get("JUDGE_SANDBOX_GID", "20000"))
+# uid slot (SANDBOX_UID + slot) for judging outside the server: the test tools
+# and the CLI. Far from the workers' and sample runners' slots (0, 1, 2, ...).
+CLI_UID_SLOT = 50
 
 # Worker number i runs user code as uid SANDBOX_UID + i (and gid SANDBOX_GID + i).
 # RLIMIT_NPROC counts processes PER USER ID, so if every worker shared one uid, a
@@ -69,6 +72,14 @@ NPROC_LIMIT = 32
 NOFILE_LIMIT = 64
 # RLIMIT_FSIZE: the biggest file (including stdout) a program may write.
 FSIZE_LIMIT_MB = 16
+# Disk: RLIMIT_FSIZE limits ONE file, so a program could write many 15 MB files
+# (one test wrote 3.6 GB before its time ran out). In Docker /tmp is a RAM disk
+# shared by every sandbox, so that fills it for everyone. The watchdog adds up
+# the program's working folder every DISK_CHECK_S and stops the program (Output
+# Limit Exceeded) past DISK_LIMIT_MB in total or DISK_FILES_LIMIT files.
+DISK_LIMIT_MB = 64
+DISK_FILES_LIMIT = 1000
+DISK_CHECK_S = 0.01
 # Output Limit Exceeded: a program whose stdout (or stderr) reaches this size.
 # The kernel enforces it: RLIMIT_FSIZE above is the same number, so the write
 # that would pass it fails (SIGXFSZ, or EFBIG if the signal is ignored).
