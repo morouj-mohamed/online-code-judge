@@ -429,6 +429,17 @@ def main():
     status, payload, _ = bob.request("POST", f"/api/submissions/{sub['id']}/sample-run")
     check("another session cannot sample-run it", status == 404)
 
+    # "Solved" comes from the viewer's OWN submissions, never from another browser.
+    _, mine, _ = alice.request("GET", "/api/problems")
+    _, theirs, _ = bob.request("GET", "/api/problems")
+    _, one, _ = alice.request("GET", "/api/problems/sum-two")
+    _, other, _ = bob.request("GET", "/api/problems/sum-two")
+    check("GET /api/problems: sum-two is solved for the session that got Accepted",
+          mine.get("statuses", {}).get("sum-two") == "solved" and one.get("my_status") == "solved")
+    check("... and not for another session that never submitted",
+          "sum-two" not in theirs.get("statuses", {"sum-two": "?"}) and other.get("my_status") == "unsolved",
+          f"other session sees {theirs.get('statuses')}")
+
     # ------------------------------------------------------------ 5. leak attempts
     print("[5] Hidden tests never leak")
     leak_ids = []

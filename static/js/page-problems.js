@@ -7,7 +7,7 @@ import { escapeHtml, formatMs } from "./format.js";
 import { icon } from "./icons.js";
 import { startJudgeStatus } from "./judge-status.js";
 import { startHeroPreview } from "./hero-preview.js";
-import { getStatuses, reconcileStatuses, STATUS_META } from "./store.js";
+import { getStatuses, setStatuses, STATUS_META } from "./store.js";
 
 boot();
 
@@ -161,19 +161,12 @@ async function load() {
   try {
     const data = await api.problems();
     problems = data.problems.sort((a, b) => a.index.localeCompare(b.index));
+    if (data.statuses) statuses = setStatuses(data.statuses);   // the server's answer for this viewer
     renderTags();
     render();
   } catch (error) {
     renderError(error);
     return;
-  }
-  // Make the solved/attempted marks agree with the server's history.
-  try {
-    const subs = await api.submissions(100);
-    statuses = reconcileStatuses(subs.submissions);
-    render();
-  } catch {
-    /* keep the local statuses */
   }
 }
 

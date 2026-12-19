@@ -18,7 +18,7 @@ import { startExamMode } from "./exam-mode.js";
 import { icon } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import {
-  clearDraft, getDraft, getPref, getStatus, saveDraft, setPref, STATUS_META, recordVerdict,
+  clearDraft, getDraft, getPref, getStatus, saveDraft, setPref, setStatus, STATUS_META, recordVerdict,
 } from "./store.js";
 import { toast } from "./toast.js";
 
@@ -398,6 +398,7 @@ async function load() {
   const editorReady = initEditor();
   try {
     problem = await api.problem(slug, contest);
+    if (problem.my_status) { setStatus(slug, problem.my_status); renderStatus(); }
     renderStatement();
     renderLimits();
   } catch (error) {

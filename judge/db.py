@@ -675,6 +675,22 @@ class Database:
         with self._tx() as c:
             c.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,))
 
+    def problem_statuses(self, user_id=None, session_id=None):
+        """
+        {problem_slug: "solved" | "attempted"} for one account (user_id) or,
+        for a visitor, for one browser session's anonymous submissions.
+        A problem with no submission is simply absent.
+        """
+        if user_id is not None:
+            where, params = "user_id = ?", (user_id,)
+        elif session_id is not None:
+            where, params = "session_id = ? AND user_id IS NULL", (session_id,)
+        else:
+            return {}
+        rows = self._all("SELECT problem_slug, MAX(status = ?) AS solved FROM submissions "
+                         f"WHERE {where} GROUP BY problem_slug", (config.ACCEPTED, *params))
+        return {r["problem_slug"]: "solved" if r["solved"] else "attempted" for r in rows}
+
     def count_by_status(self):
         rows = self._all("SELECT status, COUNT(*) AS n FROM submissions GROUP BY status")
         return {r["status"]: r["n"] for r in rows}
