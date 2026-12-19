@@ -89,8 +89,13 @@ OUTPUT_LIMIT_MB = FSIZE_LIMIT_MB
 #     effective_time_limit * WATCHDOG_WALL_FACTOR + WATCHDOG_EXTRA_S
 # RLIMIT_CPU only counts CPU time, so a program that sleeps forever
 # would never trip it. The watchdog catches that case.
+# The extra 1.5 s is slack for a slow or busy machine (Docker Desktop on
+# Windows runs inside a VM): a program that allocates and touches its memory
+# spends most of its wall time in page faults, and under load that can take
+# 4-5x longer. With 0.5 s a memory hog could be killed by the watchdog (TLE)
+# a moment before RLIMIT_AS stopped it (MLE).
 WATCHDOG_WALL_FACTOR = 2.0
-WATCHDOG_EXTRA_S = 0.5
+WATCHDOG_EXTRA_S = 1.5
 
 # ----------------------------------------------------------------------------
 # Compiler limits (the compiler is a program too, and it also gets limits)
