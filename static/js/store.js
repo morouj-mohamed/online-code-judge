@@ -3,8 +3,9 @@
 //   * code drafts per problem and language
 //   * small preferences (language, editor font size, split position)
 //
-// The status is ALSO reconciled with the server's submission history
-// (reconcileStatuses), so it can never claim something the judge did not say.
+// The status is a cache only: every page load replaces it with the server's
+// answer for the current account or session (setStatuses / setStatus), so it
+// can never claim something the judge did not say for this viewer.
 
 const STATUS_KEY = "ocj-status";
 const PREFS_KEY = "ocj-prefs";
@@ -42,7 +43,22 @@ export function recordVerdict(slug, verdict) {
   write(STATUS_KEY, all);
 }
 
-/** Make localStorage agree with the server's list of finished submissions. */
+/**
+ * Replace what this browser remembers with the server's answer for the
+ * current viewer ({slug: "solved" | "attempted"}). The server is the source
+ * of truth: after a logout, a different account or a fresh database, marks
+ * left over from before disappear instead of showing "Solved" for nothing.
+ */
+export function setStatuses(statuses) {
+  const clean = {};
+  for (const [slug, s] of Object.entries(statuses || {})) {
+    if (s === "solved" || s === "attempted") clean[slug] = s;
+  }
+  write(STATUS_KEY, clean);
+  return clean;
+}
+
+/** Add the verdicts of this viewer's own submissions (the submissions page). */
 export function reconcileStatuses(submissions) {
   const all = getStatuses();
   for (const sub of submissions) {
@@ -52,6 +68,14 @@ export function reconcileStatuses(submissions) {
   }
   write(STATUS_KEY, all);
   return all;
+}
+
+/** One problem's status from the server ("unsolved" removes the mark). */
+export function setStatus(slug, status) {
+  const all = getStatuses();
+  if (status === "solved" || status === "attempted") all[slug] = status;
+  else delete all[slug];
+  write(STATUS_KEY, all);
 }
 
 export const STATUS_META = {

@@ -1163,19 +1163,28 @@ def create_app(service=None):
             "GET /api/inspector/state", "POST /api/inspector/stress", "GET /api/judge/status",
             "POST /api/auth/forgot", "POST /api/auth/reset", "POST /api/auth/email"]})
 
+    def viewer_statuses():
+        """Solved / attempted per problem, from THIS viewer's own submissions only."""
+        if g.viewer.user:
+            return service.db.problem_statuses(user_id=g.viewer.user_id)
+        return service.db.problem_statuses(session_id=g.session_id)
+
     @app.get("/api/problems")
     def problems():
         admin = g.viewer.is_admin
         return jsonify({"problems": [load_public_problem(s, include_hidden=admin)
                                      for s in list_problem_slugs(include_hidden=admin)],
-                        "languages": {k: v["label"] for k, v in config.LANGUAGES.items()}})
+                        "languages": {k: v["label"] for k, v in config.LANGUAGES.items()},
+                        "statuses": viewer_statuses()})
 
     @app.get("/api/problems/<slug>")
     def problem(slug):
         opened = False
         if request.args.get("contest"):
             opened = contest_opens_problem(visible_contest(request.args["contest"]), slug)
-        return jsonify(load_public_problem(slug, detail=True, include_hidden=g.viewer.is_admin or opened))
+        data = load_public_problem(slug, detail=True, include_hidden=g.viewer.is_admin or opened)
+        data["my_status"] = viewer_statuses().get(slug, "unsolved")
+        return jsonify(data)
 
     @app.get("/api/health")
     def health():
